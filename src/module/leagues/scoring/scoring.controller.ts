@@ -12,6 +12,7 @@ import {
 import {
   ApiBearerAuth,
   ApiBody,
+  ApiExtraModels,
   ApiOperation,
   ApiParam,
   ApiResponse,
@@ -22,6 +23,10 @@ import type { AuthenticatedUser } from "../../../auth/auth.types";
 import { ApiErrorDto } from "../../../documentation/response.dto";
 import { leagueInput } from "../leagues.dto";
 import {
+  BulkDeliveryDto,
+  BulkInningsDto,
+  BulkPlayerDto,
+  BulkScoringDto,
   DeliveryDto,
   PublishResultDto,
   ScoreVersionDto,
@@ -174,6 +179,22 @@ export class ScoringController {
       version,
       { kind: "ball", ...details },
     );
+  }
+
+  @Post("actions/bulk")
+  @HttpCode(200)
+  @ApiExtraModels(BulkInningsDto, BulkPlayerDto, BulkDeliveryDto)
+  @ApiOperation({ summary: "Save an ordered batch of scoring actions atomically" })
+  @ApiBody({ type: BulkScoringDto })
+  @ApiResponse({ status: 200, type: ScoreVersionResponse })
+  bulk(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("leagueId", ParseUUIDPipe) leagueId: string,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+    @Param("fixtureId", ParseUUIDPipe) fixtureId: string,
+    @Body(leagueInput(BulkScoringDto)) body: BulkScoringDto,
+  ) {
+    return this.service.appendBatch(user.id, leagueId, tournamentId, fixtureId, body.version, body.actions);
   }
 
   @Post("undo")

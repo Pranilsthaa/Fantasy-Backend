@@ -42,3 +42,8 @@ export class RosterPageDto extends PageResponseDto {
 export class ActiveRosterCountDto {
   @ApiProperty({ type: Number, minimum: 0 }) count!: number;
 }
+
+export class TournamentTeamDetailDto extends CatalogueTeamDto {
+  @ApiProperty({ type: String }) tournamentName!: string;
+  @ApiProperty({ type: Boolean }) canEditRoster!: boolean;
+}

@@ -4,7 +4,7 @@ import { CurrentUser } from '../../auth/auth.decorators';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { ApiErrorDto } from '../../documentation/response.dto';
 import { CreatePlayerDto, CreateTeamDto, EditPlayerDto, EditTeamDto, RegisterPlayerDto, RosterQueryDto } from './catalogue.dto';
-import { ActiveRosterCountDto, CataloguePlayerDto, CataloguePlayerPageDto, CatalogueTeamDto, CatalogueTeamPageDto, RosterPageDto } from './catalogue.responses';
+import { ActiveRosterCountDto, CataloguePlayerDto, CataloguePlayerPageDto, CatalogueTeamDto, CatalogueTeamPageDto, RosterPageDto, TournamentTeamDetailDto } from './catalogue.responses';
 import { CatalogueService } from './catalogue.service';
 import { leagueInput, PageDto } from './leagues.dto';
 
@@ -137,6 +137,20 @@ export class CatalogueController {
     @Query(leagueInput(PageDto)) query: PageDto,
   ) {
     return this.catalogue.listTournamentTeams(user.id, leagueId, tournamentId, Number(query.page ?? 1));
+  }
+
+  @Get(`${tournament}/teams/:teamId`)
+  @ApiOperation({ summary: 'Get an enrolled tournament team' })
+  @ApiParam({ name: 'tournamentId', schema: uuid })
+  @ApiParam({ name: 'teamId', schema: uuid })
+  @ApiResponse({ status: 200, type: TournamentTeamDetailDto })
+  tournamentTeam(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('leagueId', ParseUUIDPipe) leagueId: string,
+    @Param('tournamentId', ParseUUIDPipe) tournamentId: string,
+    @Param('teamId', ParseUUIDPipe) teamId: string,
+  ) {
+    return this.catalogue.tournamentTeam(user.id, leagueId, tournamentId, teamId);
   }
 
   @Put(`${tournament}/teams/:teamId`)

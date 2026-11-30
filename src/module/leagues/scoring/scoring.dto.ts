@@ -1,9 +1,13 @@
-import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { Transform } from "class-transformer";
+import { ApiProperty, ApiPropertyOptional, getSchemaPath, OmitType } from "@nestjs/swagger";
+import { plainToInstance, Transform } from "class-transformer";
 import {
   ArrayMaxSize,
   ArrayMinSize,
   ArrayUnique,
+  Equals,
+  IsArray,
+  IsObject,
+  ValidateNested,
   IsIn,
   IsInt,
   IsUUID,
@@ -139,4 +143,58 @@ export class PublishResultDto extends ScoreVersionDto {
   @ValidateIf(optional)
   @IsIn(["no_result"])
   outcome?: "no_result";
+}
+
+class BulkPlayDto {
+  @IsIn(["innings", "bowler", "batter", "ball"])
+  kind!: string;
+}
+
+export class BulkInningsDto extends OmitType(StartInningsDto, ["version"] as const) {
+  @ApiProperty({ type: String, enum: ["innings"] })
+  @Equals("innings")
+  kind!: "innings";
+}
+
+export class BulkPlayerDto extends OmitType(SelectPlayerDto, ["version"] as const) {
+  @ApiProperty({ type: String, enum: ["bowler", "batter"] })
+  @IsIn(["bowler", "batter"])
+  kind!: "bowler" | "batter";
+}
+
+export class BulkDeliveryDto extends OmitType(DeliveryDto, ["version"] as const) {
+  @ApiProperty({ type: String, enum: ["ball"] })
+  @Equals("ball")
+  kind!: "ball";
+}
+
+export class BulkScoringDto extends ScoreVersionDto {
+  @ApiProperty({
+    type: "array",
+    minItems: 1,
+    maxItems: 750,
+    items: {
+      oneOf: [BulkInningsDto, BulkPlayerDto, BulkDeliveryDto].map((dto) => ({
+        $ref: getSchemaPath(dto),
+      })),
+    },
+  })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(750)
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Transform(({ value }) =>
+    Array.isArray(value) && value.length <= 750
+      ? value.map((action: unknown) => {
+          if (action === null || typeof action !== "object" || Array.isArray(action)) return action;
+          const kind = "kind" in action ? action.kind : undefined;
+          if (kind === "ball") return plainToInstance(BulkDeliveryDto, action);
+          if (kind === "innings") return plainToInstance(BulkInningsDto, action);
+          if (kind === "bowler" || kind === "batter") return plainToInstance(BulkPlayerDto, action);
+          return plainToInstance(BulkPlayDto, action);
+        })
+      : value,
+  )
+  actions!: (BulkInningsDto | BulkPlayerDto | BulkDeliveryDto)[];
 }

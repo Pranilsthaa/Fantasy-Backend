@@ -327,8 +327,9 @@ export class ScoringService {
     tx: Transaction,
     state: State,
     changes: Partial<Pick<State, "correcting">> = {},
+    increment = 1,
   ) {
-    const version = state.version + 1;
+    const version = state.version + increment;
     await tx
       .update(cricketScoring)
       .set({ ...changes, version })
@@ -344,6 +345,17 @@ export class ScoringService {
     version: number,
     play: Play,
   ) {
+    return this.appendBatch(userId, leagueId, tournamentId, fixtureId, version, [play]);
+  }
+
+  appendBatch(
+    userId: string,
+    leagueId: string,
+    tournamentId: string,
+    fixtureId: string,
+    version: number,
+    plays: readonly Play[],
+  ) {
     return this.write(
       userId,
       leagueId,
@@ -354,13 +366,13 @@ export class ScoringService {
         const state = this.checkVersion(current, version);
         this.checkEditable(fixture, state);
         const events = await this.plays(tx, fixtureId);
-        if (events.length >= 1500)
+        if (events.length + plays.length > 1500 || version + plays.length > 2147483647)
           throw new ConflictException(
             "This fixture reached the scoring action limit",
           );
-        const event = { sequence: version + 1, play };
+        const batch = plays.map((play, index) => ({ sequence: version + index + 1, play }));
         try {
-          await this.card(tx, fixture, state, [...events, event]);
+          await this.card(tx, fixture, state, [...events, ...batch]);
         } catch (error) {
           if (error instanceof CricketInputError)
             throw new BadRequestException(error.message);
@@ -368,8 +380,8 @@ export class ScoringService {
         }
         await tx
           .insert(cricketPlays)
-          .values({ ...event, matchId: fixtureId, recordedBy: userId });
-        return this.bump(tx, state);
+          .values(batch.map((event) => ({ ...event, matchId: fixtureId, recordedBy: userId })));
+        return this.bump(tx, state, {}, batch.length);
       },
     );
   }

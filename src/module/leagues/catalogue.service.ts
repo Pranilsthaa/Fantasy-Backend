@@ -12,6 +12,8 @@ import { players } from "../../db/players";
 import { matchPlayers } from "../../db/statistics";
 import { teams } from "../../db/teams";
 import {
+  leagueMembers,
+  leagues,
   tournamentPlayers,
   tournaments,
   tournamentTeams,
@@ -225,6 +227,29 @@ export class CatalogueService {
       .limit(PAGE_SIZE)
       .offset((page - 1) * PAGE_SIZE);
     return pageResult(data, page);
+  }
+
+  async tournamentTeam(userId: string, leagueId: string, tournamentId: string, teamId: string) {
+    const tournament = await this.leagues.tournament(userId, leagueId, tournamentId);
+    const [row] = await this.db
+      .select({ ...teamFields, ownerId: leagues.ownerId, role: leagueMembers.role })
+      .from(tournamentTeams)
+      .innerJoin(teams, eq(teams.id, tournamentTeams.teamId))
+      .innerJoin(leagues, eq(leagues.id, teams.leagueId))
+      .leftJoin(leagueMembers, and(
+        eq(leagueMembers.leagueId, leagues.id),
+        eq(leagueMembers.userId, userId),
+        eq(leagueMembers.isActive, true),
+      ))
+      .where(and(eq(tournamentTeams.tournamentId, tournamentId), eq(teams.id, teamId), eq(leagues.id, leagueId)))
+      .limit(1);
+    if (!row) throw new NotFoundException("Tournament team not found");
+    const { ownerId, role, ...team } = row;
+    return {
+      ...team,
+      tournamentName: tournament.name,
+      canEditRoster: tournament.status === "draft" && (ownerId === userId || role === "admin"),
+    };
   }
 
   async enrollTeam(
