@@ -335,6 +335,9 @@ database verification.
 
 ## Fantasy entry and group decisions
 
+The proposed fantasy architecture, database migration and rollout checkpoints
+are in [Fantasy system design](docs/fantasy-system-design.md).
+
 The user confirmed a single squad and season-wide transfer allowance per user
 per tournament. A player can join multiple private fantasy groups and each
 group ranks its own members using their shared tournament entry. Once organizers
