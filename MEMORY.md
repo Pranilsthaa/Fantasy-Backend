@@ -299,6 +299,10 @@ migration was required for reports. The fantasy phase follows.
 - Paginated league, staff, tournament, catalogue, schedule and report endpoints
   use a shared page size of 16. Clients can use the returned `pageSize` to
   determine when they have reached the last page.
+- `GET /api/leagues/:leagueId/players` accepts an optional `search` query of up
+  to 50 characters. It trims whitespace and applies a case-insensitive,
+  literal name prefix filter before pagination. An empty search returns the
+  unfiltered catalogue. The route keeps the existing league access checks.
 - Under `/api/leagues/:leagueId/tournaments/:tournamentId`, `GET /players`
   accepts an optional `teamId` filter for lineup and roster screens.
   `GET /players/count` returns `{ count }` for active tournament registrations

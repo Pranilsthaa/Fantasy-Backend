@@ -38,6 +38,12 @@ export class CreatePlayerDto {
 
 export class EditPlayerDto extends PartialType(CreatePlayerDto, { skipNullProperties: false }) {}
 
+export class PlayerSearchQueryDto extends PageDto {
+  @ValidateIf((_object, value) => value !== undefined)
+  @Transform(trim) @IsString() @Length(0, 50)
+  search?: string;
+}
+
 export class RegisterPlayerDto {
   @ApiProperty({ type: String, format: 'uuid' })
   @IsUUID() teamId!: string;

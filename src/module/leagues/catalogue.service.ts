@@ -6,7 +6,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { DatabaseService } from "../../database/database.service";
 import { players } from "../../db/players";
 import { matchPlayers } from "../../db/statistics";
@@ -121,12 +121,15 @@ export class CatalogueService {
     return team;
   }
 
-  async listPlayers(userId: string, leagueId: string, page: number) {
+  async listPlayers(userId: string, leagueId: string, page: number, search?: string) {
     await this.leagues.access(userId, leagueId);
     const data = await this.db
       .select(playerFields)
       .from(players)
-      .where(eq(players.leagueId, leagueId))
+      .where(and(
+        eq(players.leagueId, leagueId),
+        search ? sql`strpos(lower(${players.name}), lower(${search})) = 1` : undefined,
+      ))
       .orderBy(asc(players.name), asc(players.id))
       .limit(PAGE_SIZE)
       .offset((page - 1) * PAGE_SIZE);

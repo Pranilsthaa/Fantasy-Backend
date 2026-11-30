@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiBody, ApiOperation, ApiParam, ApiQuery, ApiResponse, 
 import { CurrentUser } from '../../auth/auth.decorators';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { ApiErrorDto } from '../../documentation/response.dto';
-import { CreatePlayerDto, CreateTeamDto, EditPlayerDto, EditTeamDto, RegisterPlayerDto, RosterQueryDto } from './catalogue.dto';
+import { CreatePlayerDto, CreateTeamDto, EditPlayerDto, EditTeamDto, PlayerSearchQueryDto, RegisterPlayerDto, RosterQueryDto } from './catalogue.dto';
 import { ActiveRosterCountDto, CataloguePlayerDto, CataloguePlayerPageDto, CatalogueTeamDto, CatalogueTeamPageDto, RosterPageDto, TournamentTeamDetailDto } from './catalogue.responses';
 import { CatalogueService } from './catalogue.service';
 import { leagueInput, PageDto } from './leagues.dto';
@@ -77,13 +77,19 @@ export class CatalogueController {
   @Get('players')
   @ApiOperation({ summary: 'List league player profiles' })
   @ApiQuery({ name: 'page', required: false, type: String, example: '1' })
+  @ApiQuery({
+    name: 'search',
+    required: false,
+    description: 'Case-insensitive prefix of the player name.',
+    schema: { type: 'string', maxLength: 50 },
+  })
   @ApiResponse({ status: 200, type: CataloguePlayerPageDto })
   listPlayers(
     @CurrentUser() user: AuthenticatedUser,
     @Param('leagueId', ParseUUIDPipe) leagueId: string,
-    @Query(leagueInput(PageDto)) query: PageDto,
+    @Query(leagueInput(PlayerSearchQueryDto)) query: PlayerSearchQueryDto,
   ) {
-    return this.catalogue.listPlayers(user.id, leagueId, Number(query.page ?? 1));
+    return this.catalogue.listPlayers(user.id, leagueId, Number(query.page ?? 1), query.search);
   }
 
   @Post('players')
