@@ -6,17 +6,18 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, asc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
 import { DatabaseService } from "../../database/database.service";
 import { cricketScoring } from "../../db/cricket-scoring";
 import { matches } from "../../db/matches";
 import { matchPlayers } from "../../db/statistics";
-import { tournaments, tournamentTeams } from "../../db/tournaments";
+import { leagues, tournaments, tournamentTeams } from "../../db/tournaments";
 import { LeaguesService } from "./leagues.service";
 import type {
   CreateFixtureDto,
   EditFixtureDto,
   FixtureStatusDto,
+  ScheduleFilter,
 } from "./schedule.dto";
 
 type Db = DatabaseService["db"];
@@ -118,10 +119,17 @@ export class ScheduleService {
   private async fixtures(
     tournament: typeof tournaments.$inferSelect,
     page: number,
+    status: ScheduleFilter = "all",
   ) {
+    let statusCondition;
+    if (status === "upcoming") {
+      statusCondition = inArray(matches.status, ["upcoming", "locked"]);
+    } else if (status !== "all") {
+      statusCondition = eq(matches.status, status);
+    }
     const columns = { id: true, name: true, code: true, logo: true } as const;
     const fixtures = await this.database.db.query.matches.findMany({
-      where: eq(matches.tournamentId, tournament.id),
+      where: and(eq(matches.tournamentId, tournament.id), statusCondition),
       columns: {
         id: true,
         date: true,
@@ -175,7 +183,25 @@ export class ScheduleService {
     return this.fixtures(tournament, page);
   }
 
-  async publicList(tournamentId: string, page: number) {
+  async publicTournaments(page: number) {
+    const data = await this.database.db
+      .select({
+        id: tournaments.id,
+        name: tournaments.name,
+        leagueName: leagues.name,
+        season: tournaments.season,
+        timezone: tournaments.timezone,
+      })
+      .from(tournaments)
+      .innerJoin(leagues, eq(leagues.id, tournaments.leagueId))
+      .where(isNotNull(tournaments.schedulePublishedAt))
+      .orderBy(desc(tournaments.schedulePublishedAt), asc(tournaments.id))
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
+    return { data, page, pageSize: PAGE_SIZE };
+  }
+
+  async publicList(tournamentId: string, page: number, status?: ScheduleFilter) {
     const tournament = await this.database.db.query.tournaments.findFirst({
       where: and(
         eq(tournaments.id, tournamentId),
@@ -184,7 +210,7 @@ export class ScheduleService {
     });
     if (!tournament)
       throw new NotFoundException("Published schedule not found");
-    return this.fixtures(tournament, page);
+    return this.fixtures(tournament, page, status);
   }
 
   async create(

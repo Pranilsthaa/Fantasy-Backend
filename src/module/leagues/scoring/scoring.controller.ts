@@ -36,6 +36,7 @@ import {
 } from "./scoring.dto";
 import {
   PublishResultResponse,
+  PublicScorecardResponse,
   ScorecardResponse,
   ScoreVersionResponse,
 } from "./scoring.responses";
@@ -278,7 +279,7 @@ export class PublicScorecardController {
   @ApiOperation({ summary: "Read the current live or official scorecard" })
   @ApiParam({ name: "tournamentId", schema: uuid })
   @ApiParam({ name: "fixtureId", schema: uuid })
-  @ApiResponse({ status: 200, type: ScorecardResponse })
+  @ApiResponse({ status: 200, type: PublicScorecardResponse })
   @ApiResponse({ status: 404, type: ApiErrorDto })
   read(
     @Param("tournamentId", ParseUUIDPipe) tournamentId: string,

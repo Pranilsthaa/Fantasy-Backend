@@ -347,3 +347,11 @@ The fantasy implementation needs to scope them by tournament and link groups
 through memberships that reference the shared entry. A league invitation grants
 membership in one group. It does not create a second squad or transfer allowance.
 The initial fantasy rule configuration and late-entry behavior are pending.
+
+Spectator Matches checkpoint 1 is implemented. Public `GET /api/tournaments`
+lists 16 published schedules per page, newest publication first. The public
+schedule accepts `status=all|upcoming|live|completed`. Upcoming includes locked
+fixtures and filtering precedes pagination. Public scorecards return both team
+summaries alongside innings and player stats. Staff reads also include those
+summaries. Only staff responses include the write version and correction flag.
+See the sibling app's `matches-implementation-plan.md` for the next checkpoints.

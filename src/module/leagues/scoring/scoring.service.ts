@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
+import { teams } from "../../../db/teams";
 import { DatabaseService } from "../../../database/database.service";
 import { cricketPlays, cricketScoring } from "../../../db/cricket-scoring";
 import { matches } from "../../../db/matches";
@@ -28,6 +30,12 @@ import {
   type Play,
 } from "./cricket";
 import type { SetLineupsDto } from "./scoring.dto";
+
+const team1 = alias(teams, "team1");
+const team2 = alias(teams, "team2");
+const teamFields = (team: typeof team1 | typeof team2) => ({
+  id: team.id, name: team.name, code: team.code, logo: team.logo,
+});
 
 type Transaction = Parameters<
   Parameters<DatabaseService["db"]["transaction"]>[0]
@@ -200,11 +208,15 @@ export class ScoringService {
           false,
           staff?.leagueId,
         );
-        const state = await tx.query.cricketScoring.findFirst({
-          where: eq(cricketScoring.matchId, fixtureId),
-        });
-        if (!state)
+        const [scoring] = await tx
+          .select({ state: cricketScoring, team1: teamFields(team1), team2: teamFields(team2) })
+          .from(cricketScoring)
+          .innerJoin(team1, eq(team1.id, fixture.team1_id))
+          .innerJoin(team2, eq(team2.id, fixture.team2_id))
+          .where(eq(cricketScoring.matchId, fixtureId));
+        if (!scoring)
           throw new NotFoundException("Scorecard has not been set up");
+        const { state } = scoring;
         const published = await this.official(tx, fixtureId);
         const official = published && {
           revision: published.revision,
@@ -220,6 +232,8 @@ export class ScoringService {
             : await this.card(tx, fixture, state);
         return {
           fixtureId,
+          team1: scoring.team1,
+          team2: scoring.team2,
           overs: state.overs,
           status: fixture.status,
           official,

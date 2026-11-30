@@ -1,3 +1,4 @@
+import { PageDto } from "./leagues.dto";
 import { PAGE_SIZE } from "./pagination";
 import { ApiProperty, PartialType } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
@@ -11,6 +12,7 @@ import {
   Matches,
   Max,
   Min,
+  ValidateIf,
 } from "class-validator";
 
 export class CreateFixtureDto {
@@ -54,7 +56,30 @@ export class FixtureStatusDto {
   status!: "live" | "cancelled";
 }
 
-class FixtureTeamDto {
+export const scheduleFilters = ["all", "upcoming", "live", "completed"] as const;
+export type ScheduleFilter = (typeof scheduleFilters)[number];
+
+export class PublicScheduleQueryDto extends PageDto {
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(scheduleFilters)
+  status?: ScheduleFilter;
+}
+
+class PublicTournamentDto {
+  @ApiProperty({ type: String, format: "uuid" }) id!: string;
+  @ApiProperty({ type: String }) name!: string;
+  @ApiProperty({ type: String }) leagueName!: string;
+  @ApiProperty({ type: String }) season!: string;
+  @ApiProperty({ type: String }) timezone!: string;
+}
+
+export class PublicTournamentPageDto {
+  @ApiProperty({ type: Number }) page!: number;
+  @ApiProperty({ type: Number, example: PAGE_SIZE }) pageSize!: number;
+  @ApiProperty({ type: () => PublicTournamentDto, isArray: true }) data!: PublicTournamentDto[];
+}
+
+export class FixtureTeamDto {
   @ApiProperty({ type: String, format: "uuid" }) id!: string;
   @ApiProperty({ type: String }) name!: string;
   @ApiProperty({ type: String }) code!: string;

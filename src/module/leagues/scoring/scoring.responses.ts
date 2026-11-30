@@ -1,8 +1,8 @@
 import {
   ApiProperty,
-  ApiPropertyOptional,
   type SchemaObject,
 } from "@nestjs/swagger";
+import { FixtureTeamDto } from "../schedule.dto";
 import { dismissals, extras, metricNames } from "./cricket";
 
 class PublishedResultResponse {
@@ -69,7 +69,9 @@ class InningsResponse {
   @ApiProperty({ type: "array", items: ball }) balls!: unknown[];
 }
 
-export class ScorecardResponse {
+export class PublicScorecardResponse {
+  @ApiProperty({ type: () => FixtureTeamDto }) team1!: FixtureTeamDto;
+  @ApiProperty({ type: () => FixtureTeamDto }) team2!: FixtureTeamDto;
   @ApiProperty(id) fixtureId!: string;
   @ApiProperty({ type: Number }) overs!: number;
   @ApiProperty({ type: String }) status!: string;
@@ -92,16 +94,19 @@ export class ScorecardResponse {
     },
   })
   players!: unknown[];
-  @ApiPropertyOptional({
+}
+
+export class ScorecardResponse extends PublicScorecardResponse {
+  @ApiProperty({
     type: Number,
     description: "Staff only. Supply for the next write.",
   })
-  version?: number;
-  @ApiPropertyOptional({
+  version!: number;
+  @ApiProperty({
     type: Boolean,
     description: "Staff only. An official scorecard is being corrected.",
   })
-  correcting?: boolean;
+  correcting!: boolean;
 }
 
 export class ScoreVersionResponse {

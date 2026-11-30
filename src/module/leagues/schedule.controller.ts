@@ -4,7 +4,7 @@ import { CurrentUser, Public } from '../../auth/auth.decorators';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { ApiErrorDto } from '../../documentation/response.dto';
 import { leagueInput, PageDto } from './leagues.dto';
-import { CreateFixtureDto, EditFixtureDto, FixtureStatusDto, PublishedScheduleDto, ScheduleDto } from './schedule.dto';
+import { CreateFixtureDto, EditFixtureDto, FixtureStatusDto, PublishedScheduleDto, PublicScheduleQueryDto, PublicTournamentPageDto, scheduleFilters, ScheduleDto } from './schedule.dto';
 import { ScheduleService } from './schedule.service';
 
 const uuid = { type: 'string', format: 'uuid' } as const;
@@ -107,12 +107,23 @@ export class ScheduleController {
 }
 
 @ApiTags('Tournament schedules')
-@Controller('api/tournaments/:tournamentId/schedule')
+@ApiResponse({ status: 400, type: ApiErrorDto })
+@Controller('api/tournaments')
 export class PublicScheduleController {
   constructor(@Inject(ScheduleService) private readonly schedules: ScheduleService) {}
 
   @Public()
   @Get()
+  @ApiOperation({ summary: 'List tournaments with published schedules, newest publication first' })
+  @ApiQuery({ name: 'page', required: false, type: String })
+  @ApiResponse({ status: 200, type: PublicTournamentPageDto })
+  tournaments(@Query(leagueInput(PageDto)) query: PageDto) {
+    return this.schedules.publicTournaments(Number(query.page ?? 1));
+  }
+
+  @Public()
+  @Get(':tournamentId/schedule')
+  @ApiQuery({ name: 'status', required: false, enum: [...scheduleFilters], description: 'Defaults to all. Upcoming includes locked fixtures.' })
   @ApiOperation({ summary: 'Browse a published tournament schedule' })
   @ApiParam({ name: 'tournamentId', schema: uuid })
   @ApiQuery({ name: 'page', required: false, type: String })
@@ -120,8 +131,8 @@ export class PublicScheduleController {
   @ApiResponse({ status: 404, description: 'Schedule is unpublished or absent.', type: ApiErrorDto })
   list(
     @Param('tournamentId', ParseUUIDPipe) tournamentId: string,
-    @Query(leagueInput(PageDto)) query: PageDto,
+    @Query(leagueInput(PublicScheduleQueryDto)) query: PublicScheduleQueryDto,
   ) {
-    return this.schedules.publicList(tournamentId, Number(query.page ?? 1));
+    return this.schedules.publicList(tournamentId, Number(query.page ?? 1), query.status);
   }
 }

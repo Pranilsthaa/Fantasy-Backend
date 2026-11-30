@@ -12,6 +12,7 @@ import { Pool, type PoolClient } from 'pg';
 import { connectionString } from '../src/database/environment';
 import { JwtService } from '@nestjs/jwt';
 import { AppModule } from '../src/app.module';
+import type { PublicTournamentPageDto, ScheduleDto } from '../src/module/leagues/schedule.dto';
 import * as tables from '../src/db/schema';
 
 // Explicit opt-in on an isolated Neon branch. Never fall back to DATABASE_URL.
@@ -387,6 +388,13 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       const published = await call('PUT', `${staffSchedule}/publish`);
       expect(published.status).toBe(200);
+      const directory = await (await fetch(`${origin}/api/tournaments`)).json() as PublicTournamentPageDto;
+      expect(directory.pageSize).toBe(16);
+      expect(directory.data).toContainEqual({
+        id: first.id, name: 'First', leagueName: 'Roster trial', season: '2026', timezone: 'Asia/Kathmandu',
+      });
+      expect(directory.data.some((item) => item.id === next.id)).toBe(false);
+      expect((await fetch(`${publicSchedule}?status=invalid`)).status).toBe(400);
       expect(await report('results')).toMatchObject({ data: [] });
       expect(await report('standings')).toMatchObject({ data: [
         { rank: 1, team: { id: b.id }, played: 0, points: 0, netRunRate: null },
@@ -446,7 +454,12 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       await play('deliveries', { batRuns: 0, extra: 'no_ball' });
       const invalidWicket = await call('POST', `${staffCard}/deliveries`, { version, batRuns: 0, dismissal: 'bowled', dismissedPlayerId: partner });
       expect(invalidWicket.status).toBe(400);
-      expect(await (await fetch(publicCard)).json()).toMatchObject({
+      const liveCard = await (await fetch(publicCard)).json();
+      expect(liveCard).not.toHaveProperty('version');
+      expect(liveCard).not.toHaveProperty('correcting');
+      expect(liveCard).toMatchObject({
+        team1: { id: a.id, name: 'Home XI', code: 'HOME' },
+        team2: { id: b.id, name: 'Away XI', code: 'AWAY' },
         official: null, innings: [{ runs: 3, extras: 2, legalBalls: 1, strikerId: partner, bowlerId: bowler, freeHit: true }],
       });
       await play('deliveries', { batRuns: 0 });
@@ -531,6 +544,23 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const publicMatches = await (await fetch(`${origin}/api/matches`)).json() as { data: { id: string }[] };
       expect(publicMatches.data.some((row) => row.id === fixture)).toBe(false);
       expect(publicMatches.data.some((row) => row.id === legacyMatch)).toBe(true);
+
+      await pool.query(`
+        insert into matches (tournament_id, match_number, team1_id, team2_id, date, venue, status)
+        select $1, n, $2, $3, '2031-01-01', 'Ground',
+          (case when n = 36 then 'live' when n = 20 then 'locked' else 'upcoming' end)::match_status
+        from generate_series(20,36) n
+      `, [first.id, a.id, b.id]);
+      const schedule = async (query: string) => (await fetch(`${publicSchedule}?${query}`)).json() as Promise<ScheduleDto>;
+      const firstPage = await schedule('page=1');
+      expect(firstPage.data).toHaveLength(16);
+      expect(firstPage.data.some((item) => item.status === 'live')).toBe(false);
+      expect(await schedule('status=all')).toEqual(firstPage);
+      expect(await schedule('status=live')).toMatchObject({ page: 1, data: [{ matchNumber: 36 }] });
+      expect(await schedule('status=upcoming')).toMatchObject({ data: expect.arrayContaining([
+        expect.objectContaining({ matchNumber: 20, status: 'locked' }),
+      ]) });
+      expect(await schedule('status=completed')).toMatchObject({ data: [{ id: scoredFixture.id }] });
     } finally {
       for (const table of ['player_match_stats', 'cricket_innings', 'match_results', 'match_stat_revisions']) {
         await pool.query(`delete from ${table} where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))`, [leagueIds]);
