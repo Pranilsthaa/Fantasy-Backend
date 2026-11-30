@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "./pagination";
 import { ApiProperty } from "@nestjs/swagger";
 
 export class LeagueResponseDto {
@@ -47,17 +48,17 @@ export class LeagueListDto {
   @ApiProperty({ type: () => ManagedLeagueResponseDto, isArray: true })
   data!: ManagedLeagueResponseDto[];
   @ApiProperty({ type: Number }) page!: number;
-  @ApiProperty({ type: Number, enum: [20] }) pageSize!: number;
+  @ApiProperty({ type: Number, enum: [PAGE_SIZE] }) pageSize!: number;
 }
 export class TournamentListDto {
   @ApiProperty({ type: () => TournamentResponseDto, isArray: true })
   data!: TournamentResponseDto[];
   @ApiProperty({ type: Number }) page!: number;
-  @ApiProperty({ type: Number, enum: [20] }) pageSize!: number;
+  @ApiProperty({ type: Number, enum: [PAGE_SIZE] }) pageSize!: number;
 }
 export class StaffListDto {
   @ApiProperty({ type: () => StaffResponseDto, isArray: true })
   data!: StaffResponseDto[];
   @ApiProperty({ type: Number }) page!: number;
-  @ApiProperty({ type: Number, enum: [20] }) pageSize!: number;
+  @ApiProperty({ type: Number, enum: [PAGE_SIZE] }) pageSize!: number;
 }

@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "./pagination";
 import { ApiProperty, PartialType } from "@nestjs/swagger";
 import { Transform } from "class-transformer";
 import {
@@ -82,7 +83,7 @@ export class ScheduleDto {
   @ApiProperty({ type: String, format: "date-time", nullable: true })
   publishedAt!: string | null;
   @ApiProperty({ type: Number }) page!: number;
-  @ApiProperty({ type: Number }) pageSize!: number;
+  @ApiProperty({ type: Number, example: PAGE_SIZE }) pageSize!: number;
   @ApiProperty({ type: () => FixtureDto, isArray: true }) data!: FixtureDto[];
 }
 

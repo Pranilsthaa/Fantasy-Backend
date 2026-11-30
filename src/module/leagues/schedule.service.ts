@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "./pagination";
 import {
   BadRequestException,
   ConflictException,
@@ -130,8 +131,8 @@ export class ScheduleService {
       },
       with: { team1: { columns }, team2: { columns } },
       orderBy: [asc(matches.date), asc(matches.matchNumber)],
-      limit: 20,
-      offset: (page - 1) * 20,
+      limit: PAGE_SIZE,
+      offset: (page - 1) * PAGE_SIZE,
     });
     const scorecards = fixtures.length
       ? await this.database.db
@@ -156,7 +157,7 @@ export class ScheduleService {
       publishedAt: tournament.schedulePublishedAt,
       data,
       page,
-      pageSize: 20,
+      pageSize: PAGE_SIZE,
     };
   }
 

@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "./pagination";
 import { ApiProperty } from '@nestjs/swagger';
 import { player_role_enum } from '../../db/players';
 
@@ -23,7 +24,7 @@ export class RosterPlayerDto extends CataloguePlayerDto {
 
 class PageResponseDto {
   @ApiProperty({ type: Number }) page!: number;
-  @ApiProperty({ type: Number }) pageSize!: number;
+  @ApiProperty({ type: Number, example: PAGE_SIZE }) pageSize!: number;
 }
 
 export class CatalogueTeamPageDto extends PageResponseDto {
@@ -36,4 +37,8 @@ export class CataloguePlayerPageDto extends PageResponseDto {
 
 export class RosterPageDto extends PageResponseDto {
   @ApiProperty({ type: () => RosterPlayerDto, isArray: true }) data!: RosterPlayerDto[];
+}
+
+export class ActiveRosterCountDto {
+  @ApiProperty({ type: Number, minimum: 0 }) count!: number;
 }

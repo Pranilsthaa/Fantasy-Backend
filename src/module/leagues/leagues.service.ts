@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "./pagination";
 import {
   BadRequestException,
   ConflictException,
@@ -63,9 +64,9 @@ export class LeaguesService {
       )
       .where(or(eq(leagues.ownerId, userId), isNotNull(leagueMembers.userId)))
       .orderBy(asc(leagues.createdAt), asc(leagues.id))
-      .limit(20)
-      .offset((page - 1) * 20);
-    return { data, page, pageSize: 20 };
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
+    return { data, page, pageSize: PAGE_SIZE };
   }
 
   async access(
@@ -126,9 +127,9 @@ export class LeaguesService {
         ),
       )
       .orderBy(asc(users.username), asc(users.id))
-      .limit(20)
-      .offset((page - 1) * 20);
-    return { data, page, pageSize: 20 };
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
+    return { data, page, pageSize: PAGE_SIZE };
   }
 
   async setStaff(userId: string, leagueId: string, input: SetStaffDto) {
@@ -230,9 +231,9 @@ export class LeaguesService {
       .from(tournaments)
       .where(eq(tournaments.leagueId, leagueId))
       .orderBy(asc(tournaments.createdAt), asc(tournaments.id))
-      .limit(20)
-      .offset((page - 1) * 20);
-    return { data, page, pageSize: 20 };
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
+    return { data, page, pageSize: PAGE_SIZE };
   }
 
   async tournament(userId: string, leagueId: string, tournamentId: string) {

@@ -245,7 +245,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const mine = await (await call(outsiderId, 'GET', '')).json() as { data: { id: string }[]; pageSize: number };
       expect(mine.data.map((row) => row.id)).toContain(otherLeague.id);
       expect(mine.data.map((row) => row.id)).not.toContain(local.id);
-      expect(mine.pageSize).toBe(20);
+      expect(mine.pageSize).toBe(16);
       expect((await call(userId, 'GET', '?page=0')).status).toBe(400);
       expect((await call(userId, 'GET', '?limit=1000')).status).toBe(400);
       expect((await call(userId, 'GET', '/not-a-uuid')).status).toBe(400);
@@ -518,7 +518,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(await report('players?category=fielding')).toMatchObject({ data: [
         { registrationId: keeper, rank: 1, metrics: { catches: 1 }, dismissalsInvolved: 1 },
       ] });
-      expect(await report('standings?page=2')).toMatchObject({ page: 2, pageSize: 20, data: [] });
+      expect(await report('standings?page=2')).toMatchObject({ page: 2, pageSize: 16, data: [] });
 
       await pool.query('insert into match_players (match_id,tournament_id,tournament_player_id) values ($1,$2,$3)', [fixture, first.id, oldRoster.data[0]!.id]);
       expect((await call('PUT', `${year1}/players/${player.id}`, { teamId: b.id })).status).toBe(409);

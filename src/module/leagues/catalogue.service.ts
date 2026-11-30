@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "./pagination";
 import {
   BadRequestException,
   ConflictException,
@@ -26,8 +27,7 @@ import { LeaguesService } from "./leagues.service";
 
 type Db = DatabaseService["db"];
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
-const pageSize = 20;
-const pageResult = <T>(data: T[], page: number) => ({ data, page, pageSize });
+const pageResult = <T>(data: T[], page: number) => ({ data, page, pageSize: PAGE_SIZE });
 const ageValue = (age: number | null | undefined) =>
   typeof age === "number" ? String(age) : age;
 
@@ -77,8 +77,8 @@ export class CatalogueService {
       .from(teams)
       .where(eq(teams.leagueId, leagueId))
       .orderBy(asc(teams.name), asc(teams.id))
-      .limit(pageSize)
-      .offset((page - 1) * pageSize);
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
     return pageResult(data, page);
   }
 
@@ -126,8 +126,8 @@ export class CatalogueService {
       .from(players)
       .where(eq(players.leagueId, leagueId))
       .orderBy(asc(players.name), asc(players.id))
-      .limit(pageSize)
-      .offset((page - 1) * pageSize);
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
     return pageResult(data, page);
   }
 
@@ -222,8 +222,8 @@ export class CatalogueService {
       .innerJoin(teams, eq(teams.id, tournamentTeams.teamId))
       .where(eq(tournamentTeams.tournamentId, tournamentId))
       .orderBy(asc(teams.name), asc(teams.id))
-      .limit(pageSize)
-      .offset((page - 1) * pageSize);
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
     return pageResult(data, page);
   }
 
@@ -274,11 +274,21 @@ export class CatalogueService {
     });
   }
 
+  async countActiveRoster(userId: string, leagueId: string, tournamentId: string) {
+    await this.leagues.tournament(userId, leagueId, tournamentId);
+    const count = await this.db.$count(
+      tournamentPlayers,
+      and(eq(tournamentPlayers.tournamentId, tournamentId), eq(tournamentPlayers.isActive, true)),
+    );
+    return { count };
+  }
+
   async listRoster(
     userId: string,
     leagueId: string,
     tournamentId: string,
     page: number,
+    teamId?: string,
   ) {
     await this.leagues.tournament(userId, leagueId, tournamentId);
     const data = await this.db
@@ -293,10 +303,13 @@ export class CatalogueService {
       })
       .from(tournamentPlayers)
       .innerJoin(players, eq(players.id, tournamentPlayers.playerId))
-      .where(eq(tournamentPlayers.tournamentId, tournamentId))
+      .where(and(
+        eq(tournamentPlayers.tournamentId, tournamentId),
+        teamId === undefined ? undefined : eq(tournamentPlayers.teamId, teamId),
+      ))
       .orderBy(asc(players.name), asc(tournamentPlayers.id))
-      .limit(pageSize)
-      .offset((page - 1) * pageSize);
+      .limit(PAGE_SIZE)
+      .offset((page - 1) * PAGE_SIZE);
     return pageResult(data, page);
   }
 

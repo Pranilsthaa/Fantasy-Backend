@@ -43,7 +43,7 @@ Each league has at most one edition for a given season string. Different leagues
 may use the same season. New editions are always drafts, and only drafts may be
 edited. Status transitions are intentionally outside this checkpoint.
 
-All list routes accept `?page=1` and return `{ data, page, pageSize: 20 }` with
+All list routes accept `?page=1` and return `{ data, page, pageSize: 16 }` with
 stable ordering. My Leagues currently includes ownership and active staff roles;
 fantasy-player participation will be added with the participant workflows.
 Unknown input fields, nulls, malformed UUIDs, invalid pagination and empty updates

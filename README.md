@@ -149,7 +149,7 @@ requests to the running server, including account creation and session changes.
 
 Authenticated league and draft tournament APIs are available under `/api/leagues`.
 Any user may create a league. Owners manage league details and staff; league admins
-manage draft tournament editions; scorers can read setup. Lists use 20-row pages.
+manage draft tournament editions; scorers can read setup. Lists use 16-row pages.
 See [league APIs](docs/leagues.md) or the **Leagues and tournaments** Swagger tag.
 ## Teams and rosters — checkpoint 2
 
@@ -194,7 +194,7 @@ through `0009_cricket_scoring.sql` before using these routes on an existing depl
 ## Public tournament reports — checkpoint 5
 
 A tournament with a published schedule exposes three reports under
-`/api/tournaments/:tournamentId/reports`. Each returns 20 rows per page.
+`/api/tournaments/:tournamentId/reports`. Each returns up to 16 rows per page.
 
 | Endpoint | Report |
 | --- | --- |

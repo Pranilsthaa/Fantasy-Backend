@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "../pagination";
 import { Controller, Get, Inject, Param, ParseUUIDPipe, Query } from '@nestjs/common';
 import { ApiOperation, ApiParam, ApiProperty, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { IsIn, ValidateIf } from 'class-validator';
@@ -31,7 +32,7 @@ class ReportTeam {
 class ReportPage {
   @ApiProperty({ type: () => ReportTournament }) tournament!: ReportTournament;
   @ApiProperty({ type: Number }) page!: number;
-  @ApiProperty({ type: Number, example: 20 }) pageSize!: number;
+  @ApiProperty({ type: Number, example: PAGE_SIZE }) pageSize!: number;
 }
 
 class ResultInnings {

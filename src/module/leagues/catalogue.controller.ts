@@ -3,8 +3,8 @@ import { ApiBearerAuth, ApiBody, ApiOperation, ApiParam, ApiQuery, ApiResponse, 
 import { CurrentUser } from '../../auth/auth.decorators';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { ApiErrorDto } from '../../documentation/response.dto';
-import { CreatePlayerDto, CreateTeamDto, EditPlayerDto, EditTeamDto, RegisterPlayerDto } from './catalogue.dto';
-import { CataloguePlayerDto, CataloguePlayerPageDto, CatalogueTeamDto, CatalogueTeamPageDto, RosterPageDto } from './catalogue.responses';
+import { CreatePlayerDto, CreateTeamDto, EditPlayerDto, EditTeamDto, RegisterPlayerDto, RosterQueryDto } from './catalogue.dto';
+import { ActiveRosterCountDto, CataloguePlayerDto, CataloguePlayerPageDto, CatalogueTeamDto, CatalogueTeamPageDto, RosterPageDto } from './catalogue.responses';
 import { CatalogueService } from './catalogue.service';
 import { leagueInput, PageDto } from './leagues.dto';
 
@@ -173,14 +173,27 @@ export class CatalogueController {
   @ApiOperation({ summary: 'List tournament player registrations' })
   @ApiParam({ name: 'tournamentId', schema: uuid })
   @ApiQuery({ name: 'page', required: false, type: String, example: '1' })
+  @ApiQuery({ name: 'teamId', required: false, schema: uuid })
   @ApiResponse({ status: 200, type: RosterPageDto })
   listRoster(
     @CurrentUser() user: AuthenticatedUser,
     @Param('leagueId', ParseUUIDPipe) leagueId: string,
     @Param('tournamentId', ParseUUIDPipe) tournamentId: string,
-    @Query(leagueInput(PageDto)) query: PageDto,
+    @Query(leagueInput(RosterQueryDto)) query: RosterQueryDto,
   ) {
-    return this.catalogue.listRoster(user.id, leagueId, tournamentId, Number(query.page ?? 1));
+    return this.catalogue.listRoster(user.id, leagueId, tournamentId, Number(query.page ?? 1), query.teamId);
+  }
+
+  @Get(`${tournament}/players/count`)
+  @ApiOperation({ summary: 'Count active tournament player registrations' })
+  @ApiParam({ name: 'tournamentId', schema: uuid })
+  @ApiResponse({ status: 200, type: ActiveRosterCountDto })
+  countActiveRoster(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('leagueId', ParseUUIDPipe) leagueId: string,
+    @Param('tournamentId', ParseUUIDPipe) tournamentId: string,
+  ) {
+    return this.catalogue.countActiveRoster(user.id, leagueId, tournamentId);
   }
 
   @Put(`${tournament}/players/:playerId`)

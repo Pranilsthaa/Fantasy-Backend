@@ -1,3 +1,4 @@
+import { PAGE_SIZE } from "../pagination";
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, isNotNull, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../../database/database.service';
@@ -6,7 +7,6 @@ import { tournaments } from '../../../db/tournaments';
 export const reportCategories = ['batting', 'bowling', 'fielding'] as const;
 export type ReportCategory = typeof reportCategories[number];
 
-const pageSize = 20;
 
 @Injectable()
 export class ReportsService {
@@ -55,9 +55,9 @@ export class ReportsService {
       join teams a on a.id = o.team1_id
       join teams b on b.id = o.team2_id
       order by o.date desc, o.match_number desc
-      limit ${pageSize} offset ${(page - 1) * pageSize}
+      limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
     `);
-    return { tournament, data, page, pageSize };
+    return { tournament, data, page, pageSize: PAGE_SIZE };
   }
 
   async standings(tournamentId: string, page: number) {
@@ -117,9 +117,9 @@ export class ReportsService {
              played, won, lost, tied, no_result as "noResult", drawn, points, round(nrr, 3)::float8 as "netRunRate",
              nrr_matches as "netRunRateMatches"
       from ranked order by rank, name, id
-      limit ${pageSize} offset ${(page - 1) * pageSize}
+      limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
     `);
-    return { tournament, data, page, pageSize };
+    return { tournament, data, page, pageSize: PAGE_SIZE };
   }
 
   async players(tournamentId: string, category: ReportCategory, page: number) {
@@ -188,8 +188,8 @@ export class ReportsService {
       join players p on p.id = tp.player_id
       join teams t on t.id = tp.team_id
       order by r.rank, p.name, r.tournament_player_id
-      limit ${pageSize} offset ${(page - 1) * pageSize}
+      limit ${PAGE_SIZE} offset ${(page - 1) * PAGE_SIZE}
     `);
-    return { tournament, category, data, page, pageSize };
+    return { tournament, category, data, page, pageSize: PAGE_SIZE };
   }
 }
