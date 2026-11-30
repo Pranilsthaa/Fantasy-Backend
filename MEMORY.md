@@ -294,6 +294,41 @@ handling, equal points, no-results, leaderboard ordering, paging and correction
 publication. All 67 tests (441 assertions), build and typecheck passed. No
 migration was required for reports. The fantasy phase follows.
 
+## Match management API follow-ups
+
+- Paginated league, staff, tournament, catalogue, schedule and report endpoints
+  use a shared page size of 16. Clients can use the returned `pageSize` to
+  determine when they have reached the last page.
+- Under `/api/leagues/:leagueId/tournaments/:tournamentId`, `GET /players`
+  accepts an optional `teamId` filter for lineup and roster screens.
+  `GET /players/count` returns `{ count }` for active tournament registrations
+  so Management Overview can display the total in one request.
+- `GET /teams/:teamId` under the same tournament path returns enrolled team
+  details, `tournamentName` and `canEditRoster`. Roster edits require a draft
+  tournament and league owner or active admin access.
+- Fixture summaries include `hasScorecard`. The schedule service looks up
+  scoring-state IDs once per page so clients can decide which fixtures can
+  open an existing scorecard.
+- `POST /schedule/fixtures/:fixtureId/scorecard/actions/bulk` under the same
+  tournament path accepts `{ version, actions }` with 1–750 ordered innings,
+  bowler, batter or ball actions. Single and bulk saves use the same scoring
+  service. It locks the scoring state, checks the version, validates the
+  actions against the cricket engine and writes them in one transaction.
+  A successful batch advances the version by the action count. An invalid
+  action rejects the entire batch. The scorecard limit is 1,500 recorded
+  actions. Undo uses its own endpoint.
+- `POST /schedule/fixtures/:fixtureId/scorecard/publish` independently checks
+  league owner or active admin access on the server. Publication creates an
+  official revision, stores the result and player statistics, and completes
+  the fixture. The same endpoint supports eligible no-results and corrections.
+- The management Standings tab uses the existing paginated
+  `GET /api/tournaments/:tournamentId/reports/standings` endpoint. It includes
+  all enrolled teams and calculates the table from official result revisions.
+
+Backend typecheck and targeted Swagger and cricket tests passed for the bulk
+save change. Bulk save and publication from the mobile app still need live
+database verification.
+
 ## Fantasy entry and group decisions
 
 The user confirmed a single squad and season-wide transfer allowance per user

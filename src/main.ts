@@ -7,6 +7,7 @@ import { setupApiDocumentation } from "./documentation/swagger";
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+  app.enableCors(); // allow all for now
   app.enableShutdownHooks();
   setupApiDocumentation(app);
   await app.listen(Number(process.env.PORT ?? 3001), "0.0.0.0");
