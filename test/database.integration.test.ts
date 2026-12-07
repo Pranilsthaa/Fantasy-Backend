@@ -1275,4 +1275,221 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       await pool.query('delete from users where id=any($1::uuid[])', [[ownerId, managerA, managerB]]);
     }
   }, 30000);
+
+  it('manages private groups, concurrent invite redemption, access control, and shared-rank standings across multiple groups', async () => {
+    const jwt = new JwtService();
+    const ownerId = id(), userA = id(), userB = id(), userC = id();
+    const leagueIds: string[] = [];
+    const tokenFor = async (sub: string) => {
+      const sid = id();
+      await pool.query("insert into auth_sessions (id,user_id,refresh_token_hash,expires_at) values ($1,$2,$3,now()+interval '1 day')", [sid, sub, id()]);
+      return jwt.signAsync({ sub, sid, tokenUse: 'access' }, { secret: process.env.JWT_SECRET!, issuer: 'local-fantasy-api', audience: 'local-fantasy-clients', algorithm: 'HS256', expiresIn: 900 });
+    };
+    const emailA = `fg-a-${userA}@example.invalid`;
+    await pool.query(
+      'insert into users (id,username,email,password_hash) values ($1,$2,$3,$4),($5,$6,$7,$8),($9,$10,$11,$12),($13,$14,$15,$16)',
+      [
+        ownerId, `fg-own-${ownerId.slice(0, 8)}`, `fg-own-${ownerId}@example.invalid`, 'test-only',
+        userA, `fg-a-${userA.slice(0, 8)}`, emailA, 'test-only',
+        userB, `fg-b-${userB.slice(0, 8)}`, `fg-b-${userB}@example.invalid`, 'test-only',
+        userC, `fg-c-${userC.slice(0, 8)}`, `fg-c-${userC}@example.invalid`, 'test-only',
+      ],
+    );
+    const ownerToken = await tokenFor(ownerId);
+    const tokenA = await tokenFor(userA);
+    const tokenB = await tokenFor(userB);
+    const tokenC = await tokenFor(userC);
+    const call = (method: string, path: string, body?: unknown, token = ownerToken) => fetch(`${origin}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+    try {
+      const lg = await (await call('POST', '/api/leagues', { name: 'Groups League' })).json() as { id: string };
+      leagueIds.push(lg.id);
+      const tr = await (await call('POST', `/api/leagues/${lg.id}/tournaments`, { name: 'Groups Cup', season: '2033' })).json() as { id: string };
+      const tBase = `/api/leagues/${lg.id}/tournaments/${tr.id}`;
+      const fSetup = `${tBase}/fantasy`;
+      const fPublic = `/api/tournaments/${tr.id}/fantasy`;
+
+      const t1 = await (await call('POST', `/api/leagues/${lg.id}/teams`, { name: 'Red XI', code: 'RED' })).json() as { id: string };
+      const t2 = await (await call('POST', `/api/leagues/${lg.id}/teams`, { name: 'Blue XI', code: 'BLU' })).json() as { id: string };
+      await call('PUT', `${tBase}/teams/${t1.id}`);
+      await call('PUT', `${tBase}/teams/${t2.id}`);
+
+      const createReg = async (name: string, role: string, teamId: string) => {
+        const p = await (await call('POST', `/api/leagues/${lg.id}/players`, { name, role })).json() as { id: string };
+        await call('PUT', `${tBase}/players/${p.id}`, { teamId });
+        return p.id;
+      };
+      const p1 = await createReg('Red Bat 1', 'BAT', t1.id);
+      const p2 = await createReg('Red Bat 2', 'BAT', t1.id);
+      const p3 = await createReg('Blue Bowl 1', 'BWL', t2.id);
+      const p4 = await createReg('Blue Bowl 2', 'BWL', t2.id);
+      const roster = await (await call('GET', `${tBase}/players`)).json() as { data: { id: string; playerId: string }[] };
+      const regByPlayer = new Map(roster.data.map((r) => [r.playerId, r.id]));
+      const r1 = regByPlayer.get(p1)!, r2 = regByPlayer.get(p2)!, r3 = regByPlayer.get(p3)!, r4 = regByPlayer.get(p4)!;
+
+      const fx1 = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Park', date: '2033-08-01T10:00:00Z' })).json() as { id: string };
+      await call('PUT', `${tBase}/schedule/publish`);
+      await call('PUT', `${fSetup}/rules`, {
+        name: 'Groups Rules',
+        squadSize: 2,
+        startingSize: 2,
+        budget: null,
+        maxPerTeam: null,
+        transferLimit: 5,
+        captainMultiplier: '2.00',
+        roleLimits: {},
+        scoringRules: [{ statKey: 'runs', pointsPerUnit: '1.0000' }],
+      });
+      const round1Res = await (await call('POST', `${fSetup}/rounds`, { number: 1, name: 'Round 1', deadline: '2033-08-01T09:00:00Z' })).json() as { id: string };
+      await call('PATCH', `${fSetup}/fixtures/${fx1.id}/round`, { roundId: round1Res.id });
+      expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
+
+      // User A creates entry and Group 1 + Group 2 (auto-joined in both!)
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        entryName: 'Alpha Squad',
+        picks: [
+          { tournamentPlayerId: r1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: r3, slot: 2, isStarting: true },
+        ],
+      }, tokenA)).status).toBe(200);
+
+      const g1 = await (await call('POST', `${fPublic}/groups`, { name: 'Friends Group' }, tokenA)).json() as { id: string; isMember: boolean; memberCount: number };
+      const g2 = await (await call('POST', `${fPublic}/groups`, { name: 'Office Group' }, tokenA)).json() as { id: string; isMember: boolean };
+      expect(g1).toMatchObject({ isMember: true, memberCount: 1 });
+      expect(g2.isMember).toBe(true);
+
+      // Non-member cannot read private group standings
+      expect((await call('GET', `${fPublic}/groups/${g1.id}/standings`, undefined, tokenB)).status).toBe(403);
+
+      // Create a 1-use invite for Group 1
+      const inv1 = await (await call('POST', `${fPublic}/groups/${g1.id}/invitations`, { maxUses: 1, expiresAt: '2033-09-01T00:00:00Z' }, tokenA)).json() as { id: string; token: string };
+      expect(inv1.token.length).toBeGreaterThanOrEqual(32);
+      // Listing invitations does not leak token or tokenHash
+      const invList = await (await call('GET', `${fPublic}/groups/${g1.id}/invitations`, undefined, tokenA)).json() as { data: Record<string, unknown>[] };
+      expect(invList.data[0]).not.toHaveProperty('token');
+      expect(invList.data[0]).not.toHaveProperty('tokenHash');
+
+      // Admission flow: User B redeeming before creating squad gets 409
+      expect((await call('POST', '/api/fantasy/invitations/redeem', { token: inv1.token }, tokenB)).status).toBe(409);
+
+      // User B & User C create entries (User B ties User A; User C picks 0-point players)
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        entryName: 'Beta Squad',
+        picks: [
+          { tournamentPlayerId: r1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: r3, slot: 2, isStarting: true },
+        ],
+      }, tokenB)).status).toBe(200);
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        entryName: 'Gamma Squad',
+        picks: [
+          { tournamentPlayerId: r2, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: r4, slot: 2, isStarting: true },
+        ],
+      }, tokenC)).status).toBe(200);
+
+      // Concurrent redemption of 1-use invite by User B and User C -> exactly one 200 and one 409!
+      const [redB, redC] = await Promise.all([
+        call('POST', '/api/fantasy/invitations/redeem', { token: inv1.token }, tokenB),
+        call('POST', '/api/fantasy/invitations/redeem', { token: inv1.token }, tokenC),
+      ]);
+      expect([redB.status, redC.status].sort()).toEqual([200, 409]);
+      const joinedToken = redB.status === 200 ? tokenB : tokenC;
+      const otherToken = redB.status === 200 ? tokenC : tokenB;
+
+      // Existing member redeeming again returns 200 alreadyMember without consuming another use
+      const repeatRedeem = await call('POST', '/api/fantasy/invitations/redeem', { token: inv1.token }, joinedToken);
+      expect(repeatRedeem.status).toBe(200);
+      expect(await repeatRedeem.json()).toMatchObject({ alreadyMember: true });
+
+      // Create second invite for the other user, plus a revoked invite & email-restricted invite
+      const inv2 = await (await call('POST', `${fPublic}/groups/${g1.id}/invitations`, { maxUses: 2, expiresAt: '2033-09-01T00:00:00Z' }, tokenA)).json() as { id: string; token: string };
+      expect((await call('POST', '/api/fantasy/invitations/redeem', { token: inv2.token }, otherToken)).status).toBe(200);
+
+      const revInv = await (await call('POST', `${fPublic}/groups/${g1.id}/invitations`, { maxUses: 5, expiresAt: '2033-09-01T00:00:00Z' }, tokenA)).json() as { id: string; token: string };
+      expect((await call('DELETE', `${fPublic}/groups/${g1.id}/invitations/${revInv.id}`, undefined, tokenA)).status).toBe(204);
+      expect((await call('POST', '/api/fantasy/invitations/redeem', { token: revInv.token }, tokenB)).status).toBe(409);
+
+      const emailInv = await (await call('POST', `${fPublic}/groups/${g2.id}/invitations`, { maxUses: 1, expiresAt: '2033-09-01T00:00:00Z', email: emailA }, tokenA)).json() as { token: string };
+      expect((await call('POST', '/api/fantasy/invitations/redeem', { token: emailInv.token }, tokenB)).status).toBe(403);
+
+      // Joining a group grants NO organizer permissions (non-staff sees 404 on league routes)
+      expect((await call('POST', `${fSetup}/scoring-runs/drain`, undefined, tokenB)).status).toBe(404);
+
+      // Play & score fx1: r1 scores 6 runs -> Alpha & Beta tie at 12.0000 (rank 1, 1), Gamma has 0.0000 (rank 3)
+      await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}/status`, { status: 'live' });
+      const sc1 = `${tBase}/schedule/fixtures/${fx1.id}/scorecard`;
+      const setL1 = await (await call('PUT', `${sc1}/lineups`, { overs: 1, team1: [r1, r2], team2: [r3, r4] })).json() as { version: number };
+      const bulk1 = await (await call('POST', `${sc1}/actions/bulk`, {
+        version: setL1.version,
+        actions: [
+          { kind: 'innings', teamId: t1.id, strikerId: r1, nonStrikerId: r2 },
+          { kind: 'bowler', playerId: r3 },
+          { kind: 'ball', batRuns: 6, boundary: 6 },
+          { kind: 'ball', batRuns: 0, dismissal: 'bowled', dismissedPlayerId: r1 },
+          { kind: 'innings', teamId: t2.id, strikerId: r3, nonStrikerId: r4 },
+          { kind: 'bowler', playerId: r1 },
+          { kind: 'ball', batRuns: 0, dismissal: 'bowled', dismissedPlayerId: r3 },
+        ],
+      })).json() as { version: number };
+      expect((await call('POST', `${sc1}/publish`, { version: bulk1.version })).status).toBe(200);
+      expect((await (await call('POST', `${fSetup}/scoring-runs/drain`)).json() as { completed: number }).completed).toBe(1);
+
+      // Tournament standings & Group 1 standings show shared tie ranks (1, 1, 3)
+      const tStandings = await (await call('GET', `${fPublic}/standings`, undefined, tokenA)).json() as { data: { rank: number; userId: string; totalPoints: string }[]; myStanding: { rank: number; totalPoints: string } };
+      expect(tStandings.data.map((r) => r.rank)).toEqual([1, 1, 3]);
+      expect(tStandings.myStanding).toMatchObject({ rank: 1, totalPoints: '12.0000' });
+
+      const g1Standings = await (await call('GET', `${fPublic}/groups/${g1.id}/standings`, undefined, tokenB)).json() as { data: { rank: number; userId: string; totalPoints: string }[]; myStanding: { rank: number; totalPoints: string } };
+      expect(g1Standings.data.map((r) => r.rank)).toEqual([1, 1, 3]);
+      expect(g1Standings.myStanding).toMatchObject({ rank: 1, totalPoints: '12.0000' });
+
+      // User A appears with identical 12.0000 points in Group 2 as well
+      const g2Standings = await (await call('GET', `${fPublic}/groups/${g2.id}/standings`, undefined, tokenA)).json() as { data: { rank: number; userId: string; totalPoints: string }[] };
+      expect(g2Standings.data).toHaveLength(1);
+      expect(g2Standings.data[0]).toMatchObject({ rank: 1, userId: userA, totalPoints: '12.0000' });
+
+      // User A's group list returns both groups with accurate member counts
+      const myGroups = await (await call('GET', `${fPublic}/groups`, undefined, tokenA)).json() as { data: { id: string; memberCount: number }[] };
+      expect(myGroups.data).toHaveLength(2);
+      expect(myGroups.data.find((g) => g.id === g1.id)?.memberCount).toBe(3);
+      expect(myGroups.data.find((g) => g.id === g2.id)?.memberCount).toBe(1);
+    } finally {
+      await pool.query('delete from fantasy_group_memberships where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_invitations where fantasy_league_id in (select id from fantasy_leagues where tournament_id in (select id from tournaments where league_id=any($1::uuid[])))', [leagueIds]);
+      await pool.query('delete from fantasy_leagues where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_entry_match_points where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from player_match_points where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from scoring_runs where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_transfers where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_transfer_requests where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_squad_picks where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('update fantasy_squads set source_squad_id = null where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_squads where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_entries where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from tournament_fantasy_configs where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_scoring_rules where rule_set_id in (select id from fantasy_rule_sets where tournament_id in (select id from tournaments where league_id=any($1::uuid[])))', [leagueIds]);
+      await pool.query('delete from fantasy_rule_sets where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      for (const table of ['player_match_stats', 'cricket_innings', 'match_results', 'match_stat_revisions']) {
+        await pool.query(`delete from ${table} where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))`, [leagueIds]);
+      }
+      for (const table of ['cricket_plays', 'cricket_scoring']) {
+        await pool.query(`delete from ${table} where match_id in (select m.id from matches m join tournaments t on t.id=m.tournament_id where t.league_id=any($1::uuid[]))`, [leagueIds]);
+      }
+      for (const table of ['match_players', 'matches', 'tournament_rounds', 'tournament_players', 'tournament_teams']) {
+        await pool.query(`delete from ${table} where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))`, [leagueIds]);
+      }
+      await pool.query('delete from tournaments where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from players where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from teams where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from league_members where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from leagues where id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from auth_sessions where user_id=any($1::uuid[])', [[ownerId, userA, userB, userC]]);
+      await pool.query('delete from users where id=any($1::uuid[])', [[ownerId, userA, userB, userC]]);
+    }
+  }, 30000);
 });

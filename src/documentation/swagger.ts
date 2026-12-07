@@ -56,6 +56,9 @@ export function setupApiDocumentation(app: INestApplication) {
     "UpdateFantasyPlayersDto",
     "SquadPickInputDto",
     "SaveSquadDto",
+    "CreateFantasyGroupDto",
+    "CreateFantasyInvitationDto",
+    "RedeemFantasyInvitationDto",
   ]) {
     const schema = document.components?.schemas?.[name];
     if (schema && !("$ref" in schema)) schema.additionalProperties = false;
