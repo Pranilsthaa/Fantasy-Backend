@@ -303,6 +303,7 @@ export class FantasyGroupService {
         }
       }
 
+      // Serialize membership checks for the same entry across different invitations.
       const [entry] = await tx
         .select({ id: fantasyEntries.id })
         .from(fantasyEntries)
@@ -311,7 +312,8 @@ export class FantasyGroupService {
             eq(fantasyEntries.tournamentId, group.tournamentId),
             eq(fantasyEntries.userId, userId),
           ),
-        );
+        )
+        .for("no key update");
       if (!entry) {
         throw new ConflictException(
           "Create your tournament fantasy squad before joining a private group",
