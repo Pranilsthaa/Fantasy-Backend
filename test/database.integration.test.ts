@@ -1406,9 +1406,30 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(repeatRedeem.status).toBe(200);
       expect(await repeatRedeem.json()).toMatchObject({ alreadyMember: true });
 
-      // Create second invite for the other user, plus a revoked invite & email-restricted invite
-      const inv2 = await (await call('POST', `${fPublic}/groups/${g1.id}/invitations`, { maxUses: 2, expiresAt: '2033-09-01T00:00:00Z' }, tokenA)).json() as { id: string; token: string };
-      expect((await call('POST', '/api/fantasy/invitations/redeem', { token: inv2.token }, otherToken)).status).toBe(200);
+      // Two different invites redeemed by the same entry should consume one use.
+      const invitePath = `${fPublic}/groups/${g1.id}/invitations`;
+      const createInvite = async () => {
+        const response = await call('POST', invitePath, { expiresAt: '2033-09-01T00:00:00Z' }, tokenA);
+        expect(response.status).toBe(201);
+        return await response.json() as { id: string; token: string };
+      };
+      const invites = [await createInvite(), await createInvite()];
+      const redemptions = await Promise.all(invites.map(({ token }) =>
+        call('POST', '/api/fantasy/invitations/redeem', { token }, otherToken),
+      ));
+      expect(redemptions.map(({ status }) => status)).toEqual([200, 200]);
+      const results = await Promise.all(redemptions.map((response) =>
+        response.json() as Promise<{ entryId: string; alreadyMember: boolean }>,
+      ));
+      expect(results.map(({ alreadyMember }) => alreadyMember).sort()).toEqual([false, true]);
+      expect(results[0]!.entryId).toBe(results[1]!.entryId);
+      const inviteList = await (await call('GET', invitePath, undefined, tokenA)).json() as {
+        data: { id: string; usesCount: number }[];
+      };
+      const usesById = new Map(inviteList.data.map(({ id, usesCount }) => [id, usesCount]));
+      expect(invites.map(({ id }) => usesById.get(id))).toEqual(
+        results.map(({ alreadyMember }) => alreadyMember ? 0 : 1),
+      );
 
       const revInv = await (await call('POST', `${fPublic}/groups/${g1.id}/invitations`, { maxUses: 5, expiresAt: '2033-09-01T00:00:00Z' }, tokenA)).json() as { id: string; token: string };
       expect((await call('DELETE', `${fPublic}/groups/${g1.id}/invitations/${revInv.id}`, undefined, tokenA)).status).toBe(204);
