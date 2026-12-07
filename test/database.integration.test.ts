@@ -809,4 +809,250 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       await pool.query('delete from users where id=any($1::uuid[])', [[ownerId, scorerId]]);
     }
   }, 30000);
+
+  it('creates fantasy entries, validates squads/transfers, enforces idempotency, concurrency, carry-forward, and late entries', async () => {
+    const jwt = new JwtService();
+    const ownerId = id(), managerA = id(), managerB = id();
+    const leagueIds: string[] = [];
+    const tokenFor = async (sub: string) => {
+      const sid = id();
+      await pool.query("insert into auth_sessions (id,user_id,refresh_token_hash,expires_at) values ($1,$2,$3,now()+interval '1 day')", [sid, sub, id()]);
+      return jwt.signAsync({ sub, sid, tokenUse: 'access' }, { secret: process.env.JWT_SECRET!, issuer: 'local-fantasy-api', audience: 'local-fantasy-clients', algorithm: 'HS256', expiresIn: 900 });
+    };
+    await pool.query(
+      'insert into users (id,username,email,password_hash) values ($1,$2,$3,$4),($5,$6,$7,$8),($9,$10,$11,$12)',
+      [
+        ownerId, `fe-own-${ownerId.slice(0, 8)}`, `fe-own-${ownerId}@example.invalid`, 'test-only',
+        managerA, `fe-ma-${managerA.slice(0, 8)}`, `fe-ma-${managerA}@example.invalid`, 'test-only',
+        managerB, `fe-mb-${managerB.slice(0, 8)}`, `fe-mb-${managerB}@example.invalid`, 'test-only',
+      ],
+    );
+    const ownerToken = await tokenFor(ownerId);
+    const tokenA = await tokenFor(managerA);
+    const tokenB = await tokenFor(managerB);
+    const call = (method: string, path: string, body?: unknown, token = ownerToken) => fetch(`${origin}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+    try {
+      const lg = await (await call('POST', '/api/leagues', { name: 'Entry Flow League' })).json() as { id: string };
+      leagueIds.push(lg.id);
+      const tr = await (await call('POST', `/api/leagues/${lg.id}/tournaments`, { name: 'Entry Cup', season: '2031' })).json() as { id: string };
+      const tBase = `/api/leagues/${lg.id}/tournaments/${tr.id}`;
+      const fSetup = `${tBase}/fantasy`;
+      const fPublic = `/api/tournaments/${tr.id}/fantasy`;
+
+      const t1 = await (await call('POST', `/api/leagues/${lg.id}/teams`, { name: 'North XI', code: 'NOR' })).json() as { id: string };
+      const t2 = await (await call('POST', `/api/leagues/${lg.id}/teams`, { name: 'South XI', code: 'SOU' })).json() as { id: string };
+      await call('PUT', `${tBase}/teams/${t1.id}`);
+      await call('PUT', `${tBase}/teams/${t2.id}`);
+
+      const pBat1 = await (await call('POST', `/api/leagues/${lg.id}/players`, { name: 'Bat Alpha', role: 'BAT' })).json() as { id: string };
+      const pBat2 = await (await call('POST', `/api/leagues/${lg.id}/players`, { name: 'Bat Beta', role: 'BAT' })).json() as { id: string };
+      const pBwl1 = await (await call('POST', `/api/leagues/${lg.id}/players`, { name: 'Bowl Gamma', role: 'BWL' })).json() as { id: string };
+      const pBwl2 = await (await call('POST', `/api/leagues/${lg.id}/players`, { name: 'Bowl Delta', role: 'BWL' })).json() as { id: string };
+      await call('PUT', `${tBase}/players/${pBat1.id}`, { teamId: t1.id });
+      await call('PUT', `${tBase}/players/${pBat2.id}`, { teamId: t1.id });
+      await call('PUT', `${tBase}/players/${pBwl1.id}`, { teamId: t2.id });
+      await call('PUT', `${tBase}/players/${pBwl2.id}`, { teamId: t2.id });
+      const roster = await (await call('GET', `${tBase}/players`)).json() as { data: { id: string; playerId: string }[] };
+      const regByPlayer = new Map(roster.data.map((r) => [r.playerId, r.id]));
+      const rBat1 = regByPlayer.get(pBat1.id)!;
+      const rBat2 = regByPlayer.get(pBat2.id)!;
+      const rBwl1 = regByPlayer.get(pBwl1.id)!;
+      const rBwl2 = regByPlayer.get(pBwl2.id)!;
+
+      const fx1 = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Stadium', date: '2031-06-01T10:00:00Z' })).json() as { id: string };
+      await call('PUT', `${fSetup}/rules`, {
+        name: 'Entry Rules',
+        squadSize: 2,
+        startingSize: 2,
+        budget: '20.00',
+        maxPerTeam: 2,
+        transferLimit: 1,
+        captainMultiplier: '2.00',
+        roleLimits: { BAT: { min: 1, max: 1 }, BWL: { min: 1, max: 1 } },
+        scoringRules: [{ statKey: 'runs', pointsPerUnit: '1.0000' }],
+      });
+      const round1Res = await (await call('POST', `${fSetup}/rounds`, { number: 1, name: 'Round 1', deadline: '2031-06-01T09:00:00Z' })).json() as { id: string };
+      const round2Res = await (await call('POST', `${fSetup}/rounds`, { number: 2, name: 'Round 2', deadline: '2031-06-02T09:00:00Z' })).json() as { id: string };
+      await call('PATCH', `${fSetup}/fixtures/${fx1.id}/round`, { roundId: round1Res.id });
+      await call('PATCH', `${fSetup}/players`, {
+        players: [
+          { registrationId: rBat1, price: '9.50' },
+          { registrationId: rBat2, price: '12.00' },
+          { registrationId: rBwl1, price: '9.00' },
+          { registrationId: rBwl2, price: '8.00' },
+        ],
+      });
+      expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
+
+      // Overview & filtered player pool
+      const overview = await (await call('GET', fPublic, undefined, tokenA)).json() as { hasEntry: boolean; editableRound: { id: string } };
+      expect(overview.hasEntry).toBe(false);
+      expect(overview.editableRound.id).toBe(round1Res.id);
+
+      const batPool = await (await call('GET', `${fPublic}/players?role=BAT&search=Bat`, undefined, tokenA)).json() as { data: { registrationId: string }[] };
+      expect(batPool.data).toHaveLength(2);
+
+      // Budget overflow (12.00 + 9.00 > 20.00) -> 400
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        entryName: 'Too Expensive',
+        picks: [
+          { tournamentPlayerId: rBat2, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rBwl1, slot: 2, isStarting: true },
+        ],
+      }, tokenA)).status).toBe(400);
+
+      // Role limit violation (2 BAT, 0 BWL) -> 400
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        entryName: 'Bad Roles',
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rBat2, slot: 2, isStarting: true },
+        ],
+      }, tokenA)).status).toBe(400);
+
+      // First valid save -> creates entry & initial squad (0 transfers spent)
+      const save1Res = await call('PUT', `${fPublic}/entry/squad`, {
+        entryName: 'Manager A XI',
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rBwl1, slot: 2, isStarting: true, isViceCaptain: true },
+        ],
+      }, tokenA);
+      expect(save1Res.status).toBe(200);
+      const save1 = await save1Res.json() as { squadId: string; version: number; transfersUsed: number; budgetSpent: string; budgetRemaining: string };
+      expect(save1).toMatchObject({ version: 1, transfersUsed: 0, budgetSpent: '18.50', budgetRemaining: '1.50' });
+
+      // Captain-only change -> 0 transfers spent, version increments to 2
+      const capEditRes = await call('PUT', `${fPublic}/entry/squad`, {
+        expectedVersion: 1,
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isViceCaptain: true },
+          { tournamentPlayerId: rBwl1, slot: 2, isStarting: true, isCaptain: true },
+        ],
+      }, tokenA);
+      expect(capEditRes.status).toBe(200);
+      const capEdit = await capEditRes.json() as { version: number; transfersUsed: number };
+      expect(capEdit).toMatchObject({ version: 2, transfersUsed: 0 });
+
+      // Stale version -> 409
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        expectedVersion: 1,
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rBwl1, slot: 2, isStarting: true },
+        ],
+      }, tokenA)).status).toBe(409);
+
+      // Swap without requestId -> 400
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        expectedVersion: 2,
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rBwl2, slot: 2, isStarting: true },
+        ],
+      }, tokenA)).status).toBe(400);
+
+      // Two concurrent swap requests competing for the single remaining transfer (transferLimit = 1)
+      const swapReq1 = id(), swapReq2 = id();
+      const [swapA, swapB] = await Promise.all([
+        call('PUT', `${fPublic}/entry/squad`, {
+          expectedVersion: 2,
+          requestId: swapReq1,
+          picks: [
+            { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
+            { tournamentPlayerId: rBwl2, slot: 2, isStarting: true },
+          ],
+        }, tokenA),
+        call('PUT', `${fPublic}/entry/squad`, {
+          expectedVersion: 2,
+          requestId: swapReq2,
+          picks: [
+            { tournamentPlayerId: rBat2, slot: 1, isStarting: true, isCaptain: true },
+            { tournamentPlayerId: rBwl2, slot: 2, isStarting: true },
+          ],
+        }, tokenA),
+      ]);
+      const statuses = [swapA.status, swapB.status].sort();
+      expect(statuses).toEqual([200, 409]);
+      const winnerRes = swapA.status === 200 ? swapA : swapB;
+      const winnerReqId = swapA.status === 200 ? swapReq1 : swapReq2;
+      const winnerBody = await winnerRes.json() as { version: number; transfersUsed: number; transfersRemaining: number };
+      expect(winnerBody).toMatchObject({ version: 3, transfersUsed: 1, transfersRemaining: 0 });
+
+      // Idempotent retry of the winning transfer request returns the exact saved response without spending another transfer
+      const retryRes = await call('PUT', `${fPublic}/entry/squad`, {
+        expectedVersion: 2,
+        requestId: winnerReqId,
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rBwl2, slot: 2, isStarting: true },
+        ],
+      }, tokenA);
+      expect(retryRes.status).toBe(200);
+      expect(await retryRes.json()).toMatchObject({ version: 3, transfersUsed: 1, transfersRemaining: 0 });
+
+      // Transfer history shows exactly 1 transfer
+      const transfers = await (await call('GET', `${fPublic}/entry/transfers`, undefined, tokenA)).json() as { data: { requestId: string }[] };
+      expect(transfers.data).toHaveLength(1);
+      expect(transfers.data[0]!.requestId).toBe(winnerReqId);
+
+      // Lock Round 1 -> Manager A carries forward into Round 2; editing Round 2 preserves locked Round 1
+      await pool.query(`update tournament_rounds set deadline = now() - interval '1 minute' where id = $1`, [round1Res.id]);
+      const carried = await (await call('GET', `${fPublic}/entry`, undefined, tokenA)).json() as { roundId: string; isCarriedForward: boolean; version: number };
+      expect(carried).toMatchObject({ roundId: round2Res.id, isCarriedForward: true, version: 3 });
+
+      // Round 2 captain edit creates new Round 2 squad with source_squad_id and locks Round 1
+      const r2Edit = await call('PUT', `${fPublic}/entry/squad`, {
+        expectedVersion: 3,
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true },
+          { tournamentPlayerId: rBwl2, slot: 2, isStarting: true, isCaptain: true },
+        ].map((p, idx) => idx === 0 && winnerReqId === swapReq2 ? { ...p, tournamentPlayerId: rBat2 } : p),
+      }, tokenA);
+      expect(r2Edit.status).toBe(200);
+      const r2Body = await r2Edit.json() as { roundId: string; isCarriedForward: boolean; version: number };
+      expect(r2Body).toMatchObject({ roundId: round2Res.id, isCarriedForward: false, version: 4 });
+
+      const r1SquadRow = await pool.query('select status, locked_at from fantasy_squads where id = $1', [save1.squadId]);
+      expect(r1SquadRow.rows[0].status).toBe('locked');
+      expect(r1SquadRow.rows[0].locked_at).not.toBeNull();
+
+      // Late entry: Manager B joins after Round 1 locks -> starts on Round 2, 404 for Round 1
+      const lateSave = await call('PUT', `${fPublic}/entry/squad`, {
+        entryName: 'Late Joiners',
+        picks: [
+          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rBwl2, slot: 2, isStarting: true },
+        ],
+      }, tokenB);
+      expect(lateSave.status).toBe(200);
+      expect(await lateSave.json()).toMatchObject({ roundId: round2Res.id, version: 1, transfersUsed: 0 });
+      expect((await call('GET', `${fPublic}/entry?roundId=${round1Res.id}`, undefined, tokenB)).status).toBe(404);
+    } finally {
+      await pool.query('delete from fantasy_transfers where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_transfer_requests where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_squad_picks where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('update fantasy_squads set source_squad_id = null where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_squads where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_entries where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from tournament_fantasy_configs where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_scoring_rules where rule_set_id in (select id from fantasy_rule_sets where tournament_id in (select id from tournaments where league_id=any($1::uuid[])))', [leagueIds]);
+      await pool.query('delete from fantasy_rule_sets where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      for (const table of ['matches', 'tournament_rounds', 'tournament_players', 'tournament_teams']) {
+        await pool.query(`delete from ${table} where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))`, [leagueIds]);
+      }
+      await pool.query('delete from tournaments where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from players where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from teams where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from league_members where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from leagues where id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from auth_sessions where user_id=any($1::uuid[])', [[ownerId, managerA, managerB]]);
+      await pool.query('delete from users where id=any($1::uuid[])', [[ownerId, managerA, managerB]]);
+    }
+  }, 30000);
 });

@@ -1,0 +1,123 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Inject,
+  Param,
+  ParseUUIDPipe,
+  Put,
+  Query,
+} from "@nestjs/common";
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiResponse,
+  ApiTags,
+} from "@nestjs/swagger";
+import { CurrentUser } from "../../../auth/auth.decorators";
+import type { AuthenticatedUser } from "../../../auth/auth.types";
+import { ApiErrorDto } from "../../../documentation/response.dto";
+import { leagueInput, PageDto } from "../leagues.dto";
+import {
+  FantasyEntryQueryDto,
+  FantasyEntrySquadResponseDto,
+  FantasyPoolPageDto,
+  FantasyPoolQueryDto,
+  FantasyTournamentOverviewDto,
+  FantasyTransferPageDto,
+  SaveSquadDto,
+} from "./fantasy-entry.dto";
+import { FantasyEntryService } from "./fantasy-entry.service";
+
+const uuid = { type: "string", format: "uuid" } as const;
+
+@ApiTags("Fantasy")
+@ApiBearerAuth("access-token")
+@ApiParam({ name: "tournamentId", schema: uuid })
+@ApiResponse({ status: 400, type: ApiErrorDto })
+@ApiResponse({ status: 401, type: ApiErrorDto })
+@ApiResponse({ status: 404, type: ApiErrorDto })
+@ApiResponse({ status: 409, type: ApiErrorDto })
+@Controller("api/tournaments/:tournamentId/fantasy")
+export class FantasyEntryController {
+  constructor(
+    @Inject(FantasyEntryService) private readonly entries: FantasyEntryService,
+  ) {}
+
+  @Get()
+  @ApiOperation({
+    summary: "Read tournament fantasy availability, rules, rounds, and entry status",
+  })
+  @ApiResponse({ status: 200, type: FantasyTournamentOverviewDto })
+  getOverview(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+  ) {
+    return this.entries.getOverview(user.id, tournamentId);
+  }
+
+  @Get("players")
+  @ApiOperation({
+    summary: "List paginated active fantasy player pool with optional filters",
+  })
+  @ApiQuery({ name: "page", required: false, type: String })
+  @ApiQuery({ name: "teamId", required: false, type: String })
+  @ApiQuery({ name: "role", required: false, type: String })
+  @ApiQuery({ name: "search", required: false, type: String })
+  @ApiResponse({ status: 200, type: FantasyPoolPageDto })
+  listPool(
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+    @Query(leagueInput(FantasyPoolQueryDto)) query: FantasyPoolQueryDto,
+  ) {
+    return this.entries.listPool(tournamentId, query);
+  }
+
+  @Get("entry")
+  @ApiOperation({
+    summary: "Read the signed-in user's tournament entry and resolved round squad",
+  })
+  @ApiQuery({ name: "roundId", required: false, type: String })
+  @ApiResponse({ status: 200, type: FantasyEntrySquadResponseDto })
+  getEntry(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+    @Query(leagueInput(FantasyEntryQueryDto)) query: FantasyEntryQueryDto,
+  ) {
+    return this.entries.getEntry(user.id, tournamentId, query.roundId);
+  }
+
+  @Put("entry/squad")
+  @ApiOperation({
+    summary: "Create initial entry/squad or save versioned edits and transfers",
+  })
+  @ApiBody({ type: SaveSquadDto })
+  @ApiResponse({ status: 200, type: FantasyEntrySquadResponseDto })
+  saveSquad(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+    @Body(leagueInput(SaveSquadDto)) body: SaveSquadDto,
+  ) {
+    return this.entries.saveSquad(user.id, tournamentId, body);
+  }
+
+  @Get("entry/transfers")
+  @ApiOperation({
+    summary: "List paginated tournament-wide transfer history for the user's entry",
+  })
+  @ApiQuery({ name: "page", required: false, type: String })
+  @ApiResponse({ status: 200, type: FantasyTransferPageDto })
+  listTransfers(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+    @Query(leagueInput(PageDto)) query: PageDto,
+  ) {
+    return this.entries.listTransfers(
+      user.id,
+      tournamentId,
+      Number(query.page ?? 1),
+    );
+  }
+}
