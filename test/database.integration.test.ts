@@ -33,7 +33,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
   const legacyMatch = id(), league = id(), tournament = id(), otherTournament = id();
   const round1 = id(), round2 = id(), otherRound = id(), match = id();
   const rosterA = id(), rosterB = id(), otherRoster = id();
-  const rules = id(), fantasy = id(), entry = id(), squad = id(), laterSquad = id();
+  const rules = id(), fantasy = id(), fantasyTwo = id(), otherFantasy = id(), entry = id(), squad = id(), laterSquad = id();
   const revision = id(), metric = id(), run = id();
 
   beforeAll(async () => {
@@ -102,16 +102,25 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
     await fixture.insert(tables.playerMatchStats).values({ revisionId: revision, matchId: match, tournamentId: tournament, tournamentPlayerId: rosterA, statDefinitionId: metric, value: '50' });
     await fixture.insert(tables.cricketInnings).values({ revisionId: revision, matchId: match, tournamentId: tournament, number: 1, battingTeamId: teamA, bowlingTeamId: teamB, runs: 150, wickets: 5, legalBalls: 120, extras: 10 });
     await fixture.insert(tables.matchResults).values({ revisionId: revision, matchId: match, tournamentId: tournament, outcome: 'team_win', winnerTeamId: teamA });
-    await fixture.insert(tables.fantasyRuleSets).values({ id: rules, tournamentId: tournament, name: 'Test policy', version: 1, squadSize: 2, startingSize: 2, budget: '100', maxPerTeam: 2, transferLimit: 3, captainMultiplier: '2', roleLimits: {} });
+    await fixture.insert(tables.fantasyRuleSets).values({ id: rules, tournamentId: tournament, name: 'Test policy', version: 1, squadSize: 2, startingSize: 2, budget: '100', maxPerTeam: 2, transferLimit: 3, captainMultiplier: '2', roleLimits: {}, publishedAt: new Date() });
+    await fixture.insert(tables.tournamentFantasyConfigs).values({ tournamentId: tournament, publishedRuleSetId: rules, isOpen: true, openedAt: new Date() });
     await fixture.insert(tables.fantasyScoringRules).values({ ruleSetId: rules, statDefinitionId: metric, pointsPerUnit: '1' });
-    await fixture.insert(tables.fantasyLeagues).values({ id: fantasy, tournamentId: tournament, ruleSetId: rules, ownerId: userId, name: 'Friends' });
-    await fixture.insert(tables.fantasyEntries).values({ id: entry, fantasyLeagueId: fantasy, tournamentId: tournament, userId, name: 'My squad' });
+    await fixture.insert(tables.fantasyLeagues).values([
+      { id: fantasy, tournamentId: tournament, ownerId: userId, name: 'Friends' },
+      { id: fantasyTwo, tournamentId: tournament, ownerId: userId, name: 'Office' },
+      { id: otherFantasy, tournamentId: otherTournament, ownerId: userId, name: 'Next year' },
+    ]);
+    await fixture.insert(tables.fantasyEntries).values({ id: entry, tournamentId: tournament, userId, name: 'My squad' });
+    await fixture.insert(tables.fantasyGroupMemberships).values([
+      { fantasyLeagueId: fantasy, entryId: entry, tournamentId: tournament },
+      { fantasyLeagueId: fantasyTwo, entryId: entry, tournamentId: tournament },
+    ]);
     await fixture.insert(tables.fantasySquads).values([
-      { id: squad, entryId: entry, fantasyLeagueId: fantasy, tournamentId: tournament, roundId: round1, status: 'locked', lockedAt: new Date() },
-      { id: laterSquad, entryId: entry, fantasyLeagueId: fantasy, tournamentId: tournament, roundId: round2 },
+      { id: squad, entryId: entry, tournamentId: tournament, roundId: round1, status: 'locked', lockedAt: new Date() },
+      { id: laterSquad, entryId: entry, tournamentId: tournament, roundId: round2, sourceSquadId: squad },
     ]);
     await fixture.insert(tables.fantasySquadPicks).values({ squadId: squad, tournamentId: tournament, tournamentPlayerId: rosterA, slot: 1, purchasePrice: '9.50', isStarting: true, isCaptain: true });
-    await fixture.insert(tables.scoringRuns).values({ id: run, fantasyLeagueId: fantasy, tournamentId: tournament, matchId: match, roundId: round1, revisionId: revision, ruleSetId: rules, engineVersion: 'schema-fixture', isCurrent: true, status: 'completed', completedAt: new Date() });
+    await fixture.insert(tables.scoringRuns).values({ id: run, tournamentId: tournament, matchId: match, roundId: round1, revisionId: revision, ruleSetId: rules, engineVersion: 'schema-fixture', isCurrent: true, status: 'completed', completedAt: new Date() });
   }, 90000);
 
   beforeEach(async () => { await client.query('SAVEPOINT test_case'); });
@@ -138,8 +147,16 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
   }, 30000);
 
   async function rejectsSql(code: string, query: string, values: unknown[]) {
-    try { await client.query(query, values); }
-    catch (error) { expect((error as { code: string }).code).toBe(code); return; }
+    await client.query('SAVEPOINT rejects_sql');
+    try {
+      await client.query(query, values);
+      await client.query('RELEASE SAVEPOINT rejects_sql');
+    } catch (error) {
+      await client.query('ROLLBACK TO SAVEPOINT rejects_sql');
+      await client.query('RELEASE SAVEPOINT rejects_sql');
+      expect((error as { code: string }).code).toBe(code);
+      return;
+    }
     throw new Error(`Expected PostgreSQL ${code}`);
   }
 
@@ -611,27 +628,45 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
     await rejectsSql('23514', 'update cricket_innings set wickets = 11 where revision_id = $1', [revision]);
   });
 
-  it('rejects duplicate fantasy entries', async () => {
-    await rejectsSql('23505', 'insert into fantasy_entries (fantasy_league_id,tournament_id,user_id,name) values ($1,$2,$3,$4)', [fantasy, tournament, userId, 'Duplicate']);
+  it('rejects duplicate fantasy entries for the same user and tournament', async () => {
+    await rejectsSql('23505', 'insert into fantasy_entries (tournament_id,user_id,name) values ($1,$2,$3)', [tournament, userId, 'Duplicate']);
   });
 
-  it('counts transfers across rounds against one tournament allowance', async () => {
-    await client.query('insert into fantasy_transfers (entry_id,fantasy_league_id,tournament_id,round_id,outgoing_player_id,incoming_player_id,sale_price,purchase_price,request_id) values ($1,$2,$3,$4,$5,$6,9.5,8.5,$7),($1,$2,$3,$8,$6,$5,8.5,9.5,$9)', [entry, fantasy, tournament, round1, rosterA, rosterB, id(), round2, id()]);
-    const { rows } = await client.query('select r.transfer_limit, count(t.id)::int as used from fantasy_entries e join fantasy_leagues l on l.id=e.fantasy_league_id join fantasy_rule_sets r on r.id=l.rule_set_id left join fantasy_transfers t on t.entry_id=e.id where e.id=$1 group by r.transfer_limit', [entry]);
+  it('links one tournament entry to multiple private groups and blocks cross-tournament memberships', async () => {
+    const { rows } = await client.query('select count(*)::int as groups from fantasy_group_memberships where entry_id = $1 and is_active = true', [entry]);
+    expect(rows[0].groups).toBe(2);
+    await rejectsSql('23503', 'insert into fantasy_group_memberships (fantasy_league_id,entry_id,tournament_id) values ($1,$2,$3)', [otherFantasy, entry, tournament]);
+  });
+
+  it('enforces tournament fantasy config ruleset scope and unbudgeted rules', async () => {
+    await rejectsSql('23514', 'insert into tournament_fantasy_configs (tournament_id,is_open) values ($1,true)', [otherTournament]);
+    await rejectsSql('23503', 'insert into tournament_fantasy_configs (tournament_id,published_rule_set_id,is_open,opened_at) values ($1,$2,true,now())', [otherTournament, rules]);
+    const freeRules = id();
+    await client.query('insert into fantasy_rule_sets (id,tournament_id,name,version,squad_size,starting_size,budget,max_per_team,transfer_limit,captain_multiplier,role_limits) values ($1,$2,$3,1,2,2,null,null,3,2,$4)', [freeRules, otherTournament, 'Unbudgeted', '{}']);
+    const { rows } = await client.query('select budget, max_per_team from fantasy_rule_sets where id = $1', [freeRules]);
+    expect(rows[0]).toEqual({ budget: null, max_per_team: null });
+  });
+
+  it('counts transfers across rounds against one tournament allowance and supports multi-swap requests', async () => {
+    const req1 = id(), req2 = id(), transferReqId = id();
+    await client.query('insert into fantasy_transfer_requests (id,entry_id,tournament_id,round_id,request_id,response_payload) values ($1,$2,$3,$4,$5,$6)', [transferReqId, entry, tournament, round1, req1, '{"ok":true}']);
+    await client.query('insert into fantasy_transfers (entry_id,tournament_id,round_id,transfer_request_id,outgoing_player_id,incoming_player_id,sale_price,purchase_price,request_id) values ($1,$2,$3,$4,$5,$6,9.5,8.5,$7),($1,$2,$8,null,$6,$5,null,null,$9)', [entry, tournament, round1, transferReqId, rosterA, rosterB, req1, round2, req2]);
+    const { rows } = await client.query('select r.transfer_limit, count(t.id)::int as used from fantasy_entries e join tournament_fantasy_configs c on c.tournament_id=e.tournament_id join fantasy_rule_sets r on r.id=c.published_rule_set_id left join fantasy_transfers t on t.entry_id=e.id where e.id=$1 group by r.transfer_limit', [entry]);
     expect(rows[0]).toEqual({ transfer_limit: 3, used: 2 });
+    await rejectsSql('23505', 'insert into fantasy_transfer_requests (entry_id,tournament_id,round_id,request_id) values ($1,$2,$3,$4)', [entry, tournament, round1, req1]);
   });
 
   it('joins published stats, policy weights and historical captain picks with exact decimals', async () => {
     const { rows } = await client.query('select (s.value * r.points_per_unit * p.captain_multiplier)::numeric(16,4) as points from player_match_stats s join fantasy_scoring_rules r on r.stat_definition_id=s.stat_definition_id join fantasy_rule_sets p on p.id=r.rule_set_id join fantasy_squad_picks pick on pick.tournament_player_id=s.tournament_player_id where s.revision_id=$1 and p.id=$2 and pick.squad_id=$3 and pick.is_captain', [revision, rules, squad]);
     expect(rows[0].points).toBe('100.0000');
-    await client.query('insert into fantasy_entry_match_points (run_id,entry_id,squad_id,fantasy_league_id,tournament_id,round_id,points) values ($1,$2,$3,$4,$5,$6,$7)', [run, entry, squad, fantasy, tournament, round1, rows[0].points]);
+    await client.query('insert into fantasy_entry_match_points (run_id,entry_id,squad_id,tournament_id,round_id,points) values ($1,$2,$3,$4,$5,$6)', [run, entry, squad, tournament, round1, rows[0].points]);
   });
 
-  it('rejects two current calculations for the same match and competition', async () => {
-    await rejectsSql('23505', 'insert into scoring_runs (fantasy_league_id,tournament_id,match_id,round_id,revision_id,rule_set_id,engine_version,status,is_current,completed_at) values ($1,$2,$3,$4,$5,$6,$7,$8,true,now())', [fantasy, tournament, match, round1, revision, rules, 'other-engine', 'completed']);
+  it('rejects two current calculations for the same tournament match', async () => {
+    await rejectsSql('23505', 'insert into scoring_runs (tournament_id,match_id,round_id,revision_id,rule_set_id,engine_version,status,is_current,completed_at) values ($1,$2,$3,$4,$5,$6,$7,true,now())', [tournament, match, round1, revision, rules, 'other-engine', 'completed']);
   });
 
   it('rejects awarding a match to a squad from another round', async () => {
-    await rejectsSql('23503', 'insert into fantasy_entry_match_points (run_id,entry_id,squad_id,fantasy_league_id,tournament_id,round_id,points) values ($1,$2,$3,$4,$5,$6,100)', [run, entry, laterSquad, fantasy, tournament, round1]);
+    await rejectsSql('23503', 'insert into fantasy_entry_match_points (run_id,entry_id,squad_id,tournament_id,round_id,points) values ($1,$2,$3,$4,$5,100)', [run, entry, laterSquad, tournament, round1]);
   });
 });

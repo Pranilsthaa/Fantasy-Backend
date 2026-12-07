@@ -71,6 +71,13 @@
       "when": 1794981027888,
       "tag": "0009_cricket_scoring",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1796619600000,
+      "tag": "0010_tournament_scoped_fantasy",
+      "breakpoints": true
     }
   ]
 }

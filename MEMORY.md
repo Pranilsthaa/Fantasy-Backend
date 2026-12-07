@@ -1,6 +1,6 @@
 # Project memory
 
-Updated: 2026-11-18 (Asia/Kathmandu).
+Updated: 2026-12-07 (Asia/Kathmandu).
 
 ## Product requirements confirmed by the user
 
@@ -358,3 +358,14 @@ fixtures and filtering precedes pagination. Public scorecards return both team
 summaries alongside innings and player stats. Staff reads also include those
 summaries. Only staff responses include the write version and correction flag.
 See the sibling app's `matches-implementation-plan.md` for the next checkpoints.
+
+## Fantasy implementation checkpoints
+
+Derived from [Fantasy system design](docs/fantasy-system-design.md).
+
+- **Pre-checkpoint 0 — Product decisions (confirmed 2026-12-07)**: late entry allowed before the next open round's deadline (points from that round forward, no retroactive points); no automatic bench subs and vice-captain inherits multiplier only if captain did not participate; no-result/abandoned fixtures award 0 points; cricket rules/limits stay fully configurable per tournament (optional budget, squad/starter sizes, role/team caps, transfer allowance, captain multiplier, stat weights).
+- **Checkpoint 1 — Data inventory & tournament-scoped schema (complete 2026-12-07)**: refactored `src/db/fantasy.ts` from group-scoped to tournament-scoped (`tournament_fantasy_configs`, `fantasy_group_memberships`, `fantasy_transfer_requests`, unique `(tournament_id, user_id)` on `fantasy_entries`, nullable budget/maxPerTeam/prices, `uses_count` on `fantasy_invitations`, `version` + `source_squad_id` on `fantasy_squads`, tournament-scoped `scoring_runs` with lease/retry/superseded metadata and `running`/`superseded` enum values). Migration `0010_tournament_scoped_fantasy.sql` verified on disposable local PostgreSQL (both clean/legacy `0000..0010` and populated `0009 -> 0010` backfill rehearsal); not yet applied to hosted DB. Typecheck, build, and all 69 tests (470 assertions) passed.
+- **Checkpoint 2 — Organizer setup, rounds & round lock (next)**: Organizer APIs for draft rulesets, `tournament_rounds` deadlines, fixture-to-round assignment, player eligibility/pricing, and explicit publish/open entries; freeze rules/prices when entries open and deadlines at lock; keep non-fantasy match management and scorecards working.
+- **Checkpoint 3 — Entries, squads, transfers & snapshots**: Participant APIs for entry/squad creation and versioned edits, idempotent atomic transfers (with server-side DB-time deadline checks, per-entry serialization, diffing so captain/lineup edits don't spend transfers), carry-forward immutable round snapshots, late-entry rules, and app Fantasy/My squad integration.
+- **Checkpoint 4 — Points engine, durable queue & corrections**: enqueue pending `scoring_runs` inside official scorecard publication; build durable worker/drain with lease/retry; sport-scoped evaluator (cricket first) writing `player_match_points` and `fantasy_entry_match_points` with atomic revision check so stale jobs/retries never double-count; show recalculation-pending on corrections until commit.
+- **Checkpoint 5 — Private groups, invitations & leaderboards**: Group APIs for private group creation, hashed revocable/expiring invite tokens with locked atomic redemption, and SQL-derived paginated tournament + private-group standings (shared ranks on ties, member-only private views); wire into app.
