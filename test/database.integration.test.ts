@@ -1458,12 +1458,44 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         ],
       })).json() as { version: number };
       expect((await call('POST', `${sc1}/publish`, { version: bulk1.version })).status).toBe(200);
-      expect((await (await call('POST', `${fSetup}/scoring-runs/drain`)).json() as { completed: number }).completed).toBe(1);
+
+      type Standing = { rank: number; userId: string; totalPoints: string };
+      const standingsPath = `${fPublic}/standings`;
+      const readStandings = async (path = standingsPath) => {
+        const response = await call('GET', path, undefined, tokenA);
+        expect(response.status).toBe(200);
+        return await response.json() as {
+          data: Standing[];
+          myStanding: Standing | null;
+          pointsPending: boolean;
+        };
+      };
+      const beforeDrain = await readStandings();
+      expect(beforeDrain).toMatchObject({
+        pointsPending: true,
+        myStanding: { totalPoints: '0.0000' },
+      });
+      const [duringDrain, drain] = await Promise.all([
+        readStandings(),
+        call('POST', `${fSetup}/scoring-runs/drain`),
+      ]);
+      expect((await drain.json() as { completed: number }).completed).toBe(1);
+      const personalRow = duringDrain.data.find((row) => row.userId === userA);
+      expect(duringDrain.myStanding).toEqual(personalRow ?? null);
+      expect(duringDrain.myStanding?.totalPoints).toBe(duringDrain.pointsPending ? '0.0000' : '12.0000');
 
       // Tournament standings & Group 1 standings show shared tie ranks (1, 1, 3)
-      const tStandings = await (await call('GET', `${fPublic}/standings`, undefined, tokenA)).json() as { data: { rank: number; userId: string; totalPoints: string }[]; myStanding: { rank: number; totalPoints: string } };
+      const tStandings = await readStandings();
       expect(tStandings.data.map((r) => r.rank)).toEqual([1, 1, 3]);
-      expect(tStandings.myStanding).toMatchObject({ rank: 1, totalPoints: '12.0000' });
+      expect(tStandings).toMatchObject({
+        pointsPending: false,
+        myStanding: { rank: 1, totalPoints: '12.0000' },
+      });
+      expect(await readStandings(`${standingsPath}?page=2`)).toMatchObject({
+        data: [],
+        myStanding: tStandings.myStanding,
+        pointsPending: false,
+      });
 
       const g1Standings = await (await call('GET', `${fPublic}/groups/${g1.id}/standings`, undefined, tokenB)).json() as { data: { rank: number; userId: string; totalPoints: string }[]; myStanding: { rank: number; totalPoints: string } };
       expect(g1Standings.data.map((r) => r.rank)).toEqual([1, 1, 3]);

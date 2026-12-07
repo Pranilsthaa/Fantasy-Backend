@@ -7,14 +7,13 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { createHash, randomBytes } from "node:crypto";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { DatabaseService } from "../../../database/database.service";
 import {
   fantasyEntries,
   fantasyGroupMemberships,
   fantasyInvitations,
   fantasyLeagues,
-  scoringRuns,
   tournamentFantasyConfigs,
 } from "../../../db/fantasy";
 import { users } from "../../../db/users";
@@ -386,111 +385,77 @@ export class FantasyGroupService {
       ? sql`inner join fantasy_group_memberships fgm on fgm.entry_id = fe.id and fgm.fantasy_league_id = ${group.id} and fgm.is_active = true`
       : sql``;
 
-    const [pageRes, myRes, pendingRuns] = await Promise.all([
-      this.database.db.execute(sql`
-        with cur_pts as (
-          select
-            femp.entry_id,
-            sum(femp.points)::numeric(16,4) as pts
-          from fantasy_entry_match_points femp
-          join scoring_runs sr
-            on sr.id = femp.run_id
-            and sr.is_current = true
-            and sr.status = 'completed'
-          where femp.tournament_id = ${tournamentId}
-          group by femp.entry_id
-        ),
-        entry_totals as (
-          select
-            fe.id as entry_id,
-            fe.name as entry_name,
-            fe.user_id,
-            u.username,
-            coalesce(cur_pts.pts, 0::numeric(16,4))::numeric(16,4) as total_points
-          from fantasy_entries fe
-          join users u on u.id = fe.user_id
-          ${groupJoin}
-          left join cur_pts on cur_pts.entry_id = fe.id
-          where fe.tournament_id = ${tournamentId}
-            and fe.is_active = true
-        ),
-        ranked as (
-          select
-            rank() over (order by total_points desc)::int as rank,
-            entry_id as "entryId",
-            entry_name as "entryName",
-            user_id as "userId",
-            username,
-            total_points::text as "totalPoints",
-            total_points
-          from entry_totals
-        )
-        select rank, "entryId", "entryName", "userId", username, "totalPoints"
+    // One statement keeps the rankings and pending status on the same snapshot.
+    const { rows: [standings] } = await this.database.db.execute<{
+      data: FantasyStandingRowDto[];
+      myStanding: FantasyStandingRowDto | null;
+      pointsPending: boolean;
+    }>(sql`
+      with cur_pts as (
+        select
+          femp.entry_id,
+          sum(femp.points)::numeric(16,4) as pts
+        from fantasy_entry_match_points femp
+        join scoring_runs sr
+          on sr.id = femp.run_id
+          and sr.is_current = true
+          and sr.status = 'completed'
+        where femp.tournament_id = ${tournamentId}
+        group by femp.entry_id
+      ),
+      entry_totals as (
+        select
+          fe.id as entry_id,
+          fe.name as entry_name,
+          fe.user_id,
+          u.username,
+          coalesce(cur_pts.pts, 0::numeric(16,4))::numeric(16,4) as total_points
+        from fantasy_entries fe
+        join users u on u.id = fe.user_id
+        ${groupJoin}
+        left join cur_pts on cur_pts.entry_id = fe.id
+        where fe.tournament_id = ${tournamentId}
+          and fe.is_active = true
+      ),
+      ranked as (
+        select
+          rank() over (order by total_points desc)::int as rank,
+          entry_id as "entryId",
+          entry_name as "entryName",
+          user_id as "userId",
+          username,
+          total_points::text as "totalPoints"
+        from entry_totals
+      ),
+      page_rows as (
+        select *
         from ranked
-        order by total_points desc, "entryId" asc
+        order by rank, "entryId"
         limit ${PAGE_SIZE} offset ${offset}
-      `),
-      this.database.db.execute(sql`
-        with cur_pts as (
-          select
-            femp.entry_id,
-            sum(femp.points)::numeric(16,4) as pts
-          from fantasy_entry_match_points femp
-          join scoring_runs sr
-            on sr.id = femp.run_id
-            and sr.is_current = true
-            and sr.status = 'completed'
-          where femp.tournament_id = ${tournamentId}
-          group by femp.entry_id
-        ),
-        entry_totals as (
-          select
-            fe.id as entry_id,
-            fe.name as entry_name,
-            fe.user_id,
-            u.username,
-            coalesce(cur_pts.pts, 0::numeric(16,4))::numeric(16,4) as total_points
-          from fantasy_entries fe
-          join users u on u.id = fe.user_id
-          ${groupJoin}
-          left join cur_pts on cur_pts.entry_id = fe.id
-          where fe.tournament_id = ${tournamentId}
-            and fe.is_active = true
-        ),
-        ranked as (
-          select
-            rank() over (order by total_points desc)::int as rank,
-            entry_id as "entryId",
-            entry_name as "entryName",
-            user_id as "userId",
-            username,
-            total_points::text as "totalPoints"
-          from entry_totals
-        )
-        select rank, "entryId", "entryName", "userId", username, "totalPoints"
-        from ranked
-        where "userId" = ${userId}
-        limit 1
-      `),
-      this.database.db
-        .select({ id: scoringRuns.id })
-        .from(scoringRuns)
-        .where(
-          and(
-            eq(scoringRuns.tournamentId, tournamentId),
-            inArray(scoringRuns.status, ["pending", "running"]),
-          ),
-        )
-        .limit(1),
-    ]);
+      )
+      select
+        coalesce((
+          select jsonb_agg(to_jsonb(p) order by p.rank, p."entryId")
+          from page_rows p
+        ), '[]'::jsonb) as data,
+        (
+          select to_jsonb(r)
+          from ranked r
+          where r."userId" = ${userId}
+        ) as "myStanding",
+        exists (
+          select 1
+          from scoring_runs
+          where tournament_id = ${tournamentId}
+            and status in ('pending', 'running')
+        ) as "pointsPending"
+    `);
 
     return {
       tournamentId,
       groupId: group?.id ?? null,
       groupName: group?.name ?? null,
-      pointsPending: pendingRuns.length > 0,
-      myStanding: (myRes.rows[0] as unknown as FantasyStandingRowDto | undefined) ?? null,
-      data: pageRes.rows as unknown as FantasyStandingRowDto[],
+      ...standings!,
       page,
       pageSize: PAGE_SIZE,
     };
