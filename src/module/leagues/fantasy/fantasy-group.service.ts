@@ -405,11 +405,8 @@ export class FantasyGroupService {
     group: { id: string; name: string; ownerId: string } | null,
   ) {
     const offset = (page - 1) * PAGE_SIZE;
-    const groupFilter = group
-      ? sql`and (fe.user_id = ${group.ownerId} or exists (
-          select 1 from fantasy_group_memberships fgm
-          where fgm.entry_id = fe.id and fgm.fantasy_league_id = ${group.id} and fgm.is_active = true
-        ))`
+    const groupJoin = group
+      ? sql`inner join fantasy_group_memberships fgm on fgm.entry_id = fe.id and fgm.fantasy_league_id = ${group.id} and fgm.is_active = true`
       : sql``;
 
     // One statement keeps the rankings and pending status on the same snapshot.
