@@ -22,6 +22,7 @@ import {
 } from "../../../db/statistics";
 import { tournamentPlayers, tournaments } from "../../../db/tournaments";
 import { LeaguesService } from "../leagues.service";
+import { FantasyScoringService } from "../fantasy/fantasy-scoring.service";
 import {
   completedResult,
   CricketInputError,
@@ -50,6 +51,7 @@ export class ScoringService {
   constructor(
     @Inject(DatabaseService) private readonly database: DatabaseService,
     @Inject(LeaguesService) private readonly leagues: LeaguesService,
+    @Inject(FantasyScoringService) private readonly fantasyScoring: FantasyScoringService,
   ) {}
 
   private get db() {
@@ -534,6 +536,12 @@ export class ScoringService {
           .update(matches)
           .set({ status: abandoned ? "cancelled" : "completed" })
           .where(eq(matches.id, fixtureId));
+        await this.fantasyScoring.enqueueForPublishedRevision(tx, {
+          tournamentId,
+          matchId: fixtureId,
+          roundId: fixture.roundId,
+          revisionId: row.id,
+        });
         const next = await this.bump(tx, state, { correcting: false });
         return { ...next, revision, publishedAt, ...result };
       },

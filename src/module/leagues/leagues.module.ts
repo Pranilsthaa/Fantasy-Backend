@@ -1,3 +1,4 @@
+import { FantasyScoringService } from "./fantasy/fantasy-scoring.service";
 import { FantasyEntryController } from "./fantasy/fantasy-entry.controller";
 import { FantasyEntryService } from "./fantasy/fantasy-entry.service";
 import { FantasySetupController } from "./fantasy/fantasy-setup.controller";
@@ -18,6 +19,6 @@ import { LeaguesService } from "./leagues.service";
 @Module({
   imports: [DatabaseModule],
   controllers: [LeaguesController, CatalogueController, ScheduleController, PublicScheduleController, ScoringController, PublicScorecardController, ReportsController, FantasySetupController, FantasyEntryController],
-  providers: [LeaguesService, CatalogueService, ScheduleService, ScoringService, ReportsService, FantasySetupService, FantasyEntryService],
+  providers: [LeaguesService, CatalogueService, ScheduleService, ScoringService, ReportsService, FantasySetupService, FantasyEntryService, FantasyScoringService],
 })
 export class LeaguesModule {}

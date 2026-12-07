@@ -33,6 +33,7 @@ import {
   UpsertFantasyRulesDto,
 } from "./fantasy-setup.dto";
 import { FantasySetupService } from "./fantasy-setup.service";
+import { FantasyScoringService } from "./fantasy-scoring.service";
 
 const uuid = { type: "string", format: "uuid" } as const;
 
@@ -49,6 +50,7 @@ const uuid = { type: "string", format: "uuid" } as const;
 export class FantasySetupController {
   constructor(
     @Inject(FantasySetupService) private readonly setup: FantasySetupService,
+    @Inject(FantasyScoringService) private readonly scoring: FantasyScoringService,
   ) {}
 
   @Get()
@@ -185,5 +187,43 @@ export class FantasySetupController {
     @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
   ) {
     return this.setup.publish(user.id, leagueId, tournamentId);
+  }
+
+  @Get("scoring-runs")
+  @ApiOperation({
+    summary: "List recent fantasy scoring runs and queue status for a tournament",
+  })
+  @ApiResponse({ status: 200, schema: { type: "object", properties: { data: { type: "array", items: { type: "object" } } } } })
+  listScoringRuns(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("leagueId", ParseUUIDPipe) leagueId: string,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+  ) {
+    return this.scoring.listTournamentRuns(user.id, leagueId, tournamentId);
+  }
+
+  @Post("scoring-runs/drain")
+  @ApiOperation({
+    summary: "Process pending fantasy scoring runs for this tournament",
+  })
+  @ApiResponse({
+    status: 201,
+    schema: {
+      type: "object",
+      required: ["processed", "completed", "superseded", "failed"],
+      properties: {
+        processed: { type: "integer" },
+        completed: { type: "integer" },
+        superseded: { type: "integer" },
+        failed: { type: "integer" },
+      },
+    },
+  })
+  drainScoringRuns(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("leagueId", ParseUUIDPipe) leagueId: string,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+  ) {
+    return this.scoring.drainForOrganizer(user.id, leagueId, tournamentId);
   }
 }

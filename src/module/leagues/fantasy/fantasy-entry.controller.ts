@@ -31,6 +31,7 @@ import {
   SaveSquadDto,
 } from "./fantasy-entry.dto";
 import { FantasyEntryService } from "./fantasy-entry.service";
+import { FantasyScoringService } from "./fantasy-scoring.service";
 
 const uuid = { type: "string", format: "uuid" } as const;
 
@@ -45,6 +46,7 @@ const uuid = { type: "string", format: "uuid" } as const;
 export class FantasyEntryController {
   constructor(
     @Inject(FantasyEntryService) private readonly entries: FantasyEntryService,
+    @Inject(FantasyScoringService) private readonly scoring: FantasyScoringService,
   ) {}
 
   @Get()
@@ -119,5 +121,31 @@ export class FantasyEntryController {
       tournamentId,
       Number(query.page ?? 1),
     );
+  }
+
+  @Get("entry/points")
+  @ApiOperation({
+    summary: "Read tournament fantasy points, pending status, and per-match breakdowns",
+  })
+  @ApiResponse({
+    status: 200,
+    schema: {
+      type: "object",
+      required: ["entryId", "entryName", "tournamentId", "totalPoints", "pointsPending", "matches"],
+      properties: {
+        entryId: uuid,
+        entryName: { type: "string" },
+        tournamentId: uuid,
+        totalPoints: { type: "string" },
+        pointsPending: { type: "boolean" },
+        matches: { type: "array", items: { type: "object" } },
+      },
+    },
+  })
+  getPoints(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+  ) {
+    return this.scoring.getEntryPoints(user.id, tournamentId);
   }
 }
