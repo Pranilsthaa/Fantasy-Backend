@@ -669,4 +669,144 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
   it('rejects awarding a match to a squad from another round', async () => {
     await rejectsSql('23503', 'insert into fantasy_entry_match_points (run_id,entry_id,squad_id,tournament_id,round_id,points) values ($1,$2,$3,$4,$5,100)', [run, entry, laterSquad, tournament, round1]);
   });
+
+  it('configures fantasy rules, rounds, pricing, round locks, and launch validation end-to-end', async () => {
+    const jwt = new JwtService();
+    const ownerId = id(), scorerId = id();
+    const leagueIds: string[] = [];
+    const tokenFor = async (sub: string) => {
+      const sid = id();
+      await pool.query('insert into auth_sessions (id,user_id,refresh_token_hash,expires_at) values ($1,$2,$3,now()+interval \'1 day\')', [sid, sub, id()]);
+      return jwt.signAsync({ sub, sid, tokenUse: 'access' }, { secret: process.env.JWT_SECRET!, issuer: 'local-fantasy-api', audience: 'local-fantasy-clients', algorithm: 'HS256', expiresIn: 900 });
+    };
+    await pool.query(
+      'insert into users (id,username,email,password_hash) values ($1,$2,$3,$4),($5,$6,$7,$8)',
+      [ownerId, `f-own-${ownerId.slice(0, 8)}`, `f-own-${ownerId}@example.invalid`, 'test-only', scorerId, `f-scr-${scorerId.slice(0, 8)}`, `f-scr-${scorerId}@example.invalid`, 'test-only'],
+    );
+    const ownerToken = await tokenFor(ownerId);
+    const scorerToken = await tokenFor(scorerId);
+    const call = (method: string, path: string, body?: unknown, token = ownerToken) => fetch(`${origin}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+    try {
+      const lg = await (await call('POST', '/api/leagues', { name: 'Fantasy Setup League' })).json() as { id: string };
+      leagueIds.push(lg.id);
+      await call('PUT', `/api/leagues/${lg.id}/staff`, { username: `f-scr-${scorerId.slice(0, 8)}`, role: 'scorer' });
+      const tr = await (await call('POST', `/api/leagues/${lg.id}/tournaments`, { name: 'Spring Cup', season: '2030' })).json() as { id: string };
+      const tBase = `/api/leagues/${lg.id}/tournaments/${tr.id}`;
+      const fBase = `${tBase}/fantasy`;
+
+      const t1 = await (await call('POST', `/api/leagues/${lg.id}/teams`, { name: 'Alpha XI', code: 'ALP' })).json() as { id: string };
+      const t2 = await (await call('POST', `/api/leagues/${lg.id}/teams`, { name: 'Beta XI', code: 'BET' })).json() as { id: string };
+      await call('PUT', `${tBase}/teams/${t1.id}`);
+      await call('PUT', `${tBase}/teams/${t2.id}`);
+
+      const p1 = await (await call('POST', `/api/leagues/${lg.id}/players`, { name: 'Batter One', role: 'BAT' })).json() as { id: string };
+      const p2 = await (await call('POST', `/api/leagues/${lg.id}/players`, { name: 'Bowler One', role: 'BWL' })).json() as { id: string };
+      const p3 = await (await call('POST', `/api/leagues/${lg.id}/players`, { name: 'Allrounder One', role: 'AR' })).json() as { id: string };
+      await call('PUT', `${tBase}/players/${p1.id}`, { teamId: t1.id });
+      await call('PUT', `${tBase}/players/${p2.id}`, { teamId: t2.id });
+      await call('PUT', `${tBase}/players/${p3.id}`, { teamId: t2.id });
+      const roster = await (await call('GET', `${tBase}/players`)).json() as { data: { id: string; playerId: string }[] };
+      expect(roster.data).toHaveLength(3);
+
+      const fx1 = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Main', date: '2030-05-01T10:00:00Z' })).json() as { id: string };
+      const fxUnassigned = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 2, team1Id: t2.id, team2Id: t1.id, venue: 'Side', date: '2030-05-02T10:00:00Z' })).json() as { id: string };
+
+      // Scorer can read setup, cannot write
+      expect((await call('GET', fBase, undefined, scorerToken)).status).toBe(200);
+      expect((await call('PUT', `${fBase}/rules`, { name: 'Nope', squadSize: 2, startingSize: 2, transferLimit: 2, captainMultiplier: '2.00', scoringRules: [{ statKey: 'runs', pointsPerUnit: '1' }] }, scorerToken)).status).toBe(403);
+
+      // Invalid role limits rejected
+      expect((await call('PUT', `${fBase}/rules`, { name: 'Bad', squadSize: 2, startingSize: 2, transferLimit: 2, captainMultiplier: '2.00', roleLimits: { BAT: { min: 3, max: 3 } }, scoringRules: [{ statKey: 'runs', pointsPerUnit: '1' }] })).status).toBe(400);
+
+      // Valid budgeted ruleset
+      const rulesRes = await call('PUT', `${fBase}/rules`, {
+        name: 'Cup Rules',
+        squadSize: 2,
+        startingSize: 2,
+        budget: '20.00',
+        maxPerTeam: 2,
+        transferLimit: 5,
+        captainMultiplier: '2.00',
+        roleLimits: { BAT: { min: 1, max: 2 }, BWL: { min: 1, max: 2 } },
+        scoringRules: [
+          { statKey: 'runs', pointsPerUnit: '1.0000' },
+          { statKey: 'wickets', pointsPerUnit: '25.0000' },
+        ],
+      });
+      expect(rulesRes.status).toBe(200);
+
+      // Rounds: reject past deadline, create R1 & R2, reject out-of-order deadline
+      expect((await call('POST', `${fBase}/rounds`, { number: 1, name: 'Past', deadline: '2020-01-01T00:00:00Z' })).status).toBe(400);
+      const r1 = await (await call('POST', `${fBase}/rounds`, { number: 1, name: 'Round 1', deadline: '2030-05-01T09:00:00Z' })).json() as { id: string };
+      expect((await call('POST', `${fBase}/rounds`, { number: 2, name: 'Bad Order', deadline: '2030-05-01T08:00:00Z' })).status).toBe(400);
+      const r2 = await (await call('POST', `${fBase}/rounds`, { number: 2, name: 'Round 2', deadline: '2030-05-02T09:00:00Z' })).json() as { id: string };
+
+      // Assign fixture to round; schedule reschedule before round deadline is rejected
+      expect((await call('PATCH', `${fBase}/fixtures/${fx1.id}/round`, { roundId: r1.id })).status).toBe(204);
+      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}`, { date: '2030-05-01T08:30:00Z' })).status).toBe(409);
+      // Unassigned fixture can still be freely edited
+      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fxUnassigned.id}`, { venue: 'Side Updated' })).status).toBe(204);
+      // Cannot delete a round that has an assigned fixture
+      expect((await call('DELETE', `${fBase}/rounds/${r1.id}`)).status).toBe(409);
+
+      // Publish fails before pricing active players
+      expect((await call('POST', `${fBase}/publish`)).status).toBe(409);
+
+      // Price players too high for 20.00 budget -> publish fails
+      expect((await call('PATCH', `${fBase}/players`, { players: roster.data.map((r) => ({ registrationId: r.id, price: '15.00' })) })).status).toBe(204);
+      expect((await call('POST', `${fBase}/publish`)).status).toBe(409);
+
+      // Valid prices -> publish succeeds (and is idempotent)
+      expect((await call('PATCH', `${fBase}/players`, { players: roster.data.map((r, i) => ({ registrationId: r.id, price: i === 0 ? '9.50' : '8.50' })) })).status).toBe(204);
+      const pub1 = await call('POST', `${fBase}/publish`);
+      expect(pub1.status).toBe(201);
+      const pubBody = await pub1.json() as { isOpen: boolean; publishedRuleSetId: string };
+      expect(pubBody.isOpen).toBe(true);
+      const pub2 = await (await call('POST', `${fBase}/publish`)).json() as { publishedRuleSetId: string };
+      expect(pub2.publishedRuleSetId).toBe(pubBody.publishedRuleSetId);
+
+      // Freeze checks: rules and prices frozen after launch; isActive still allowed
+      expect((await call('PUT', `${fBase}/rules`, { name: 'Changed', squadSize: 2, startingSize: 2, transferLimit: 5, captainMultiplier: '2.00', scoringRules: [{ statKey: 'runs', pointsPerUnit: '1' }] })).status).toBe(409);
+      expect((await call('PATCH', `${fBase}/players`, { players: [{ registrationId: roster.data[0]!.id, price: '5.00' }] })).status).toBe(409);
+      expect((await call('PATCH', `${fBase}/players`, { players: [{ registrationId: roster.data[2]!.id, isActive: false }] })).status).toBe(204);
+
+      // Concurrent round edits serialize cleanly
+      const [c1, c2] = await Promise.all([
+        call('PATCH', `${fBase}/rounds/${r2.id}`, { name: 'Round 2A' }),
+        call('PATCH', `${fBase}/rounds/${r2.id}`, { name: 'Round 2B' }),
+      ]);
+      expect([c1.status, c2.status]).toEqual([204, 204]);
+
+      // Lock boundary: once Round 1 deadline passes, edits/delete/fixture reassignment are blocked
+      await pool.query(`update tournament_rounds set deadline = now() - interval '1 minute' where id = $1`, [r1.id]);
+      expect((await call('PATCH', `${fBase}/rounds/${r1.id}`, { name: 'Too late' })).status).toBe(409);
+      expect((await call('DELETE', `${fBase}/rounds/${r1.id}`)).status).toBe(409);
+      expect((await call('PATCH', `${fBase}/fixtures/${fx1.id}/round`, { roundId: null })).status).toBe(409);
+
+      const setup = await (await call('GET', fBase)).json() as { isOpen: boolean; isFrozen: boolean; rounds: { id: string; isLocked: boolean; fixtureCount: number }[]; poolSummary: { activeRegistrations: number } };
+      expect(setup.isOpen).toBe(true);
+      expect(setup.isFrozen).toBe(true);
+      expect(setup.rounds.find((r) => r.id === r1.id)).toMatchObject({ isLocked: true, fixtureCount: 1 });
+      expect(setup.poolSummary.activeRegistrations).toBe(2);
+    } finally {
+      await pool.query('delete from tournament_fantasy_configs where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      await pool.query('delete from fantasy_scoring_rules where rule_set_id in (select id from fantasy_rule_sets where tournament_id in (select id from tournaments where league_id=any($1::uuid[])))', [leagueIds]);
+      await pool.query('delete from fantasy_rule_sets where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
+      for (const table of ['matches', 'tournament_rounds', 'tournament_players', 'tournament_teams']) {
+        await pool.query(`delete from ${table} where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))`, [leagueIds]);
+      }
+      await pool.query('delete from tournaments where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from players where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from teams where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from league_members where league_id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from leagues where id=any($1::uuid[])', [leagueIds]);
+      await pool.query('delete from auth_sessions where user_id=any($1::uuid[])', [[ownerId, scorerId]]);
+      await pool.query('delete from users where id=any($1::uuid[])', [[ownerId, scorerId]]);
+    }
+  }, 30000);
 });

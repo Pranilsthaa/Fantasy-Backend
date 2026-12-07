@@ -11,7 +11,7 @@ import { DatabaseService } from "../../database/database.service";
 import { cricketScoring } from "../../db/cricket-scoring";
 import { matches } from "../../db/matches";
 import { matchPlayers } from "../../db/statistics";
-import { leagues, tournaments, tournamentTeams } from "../../db/tournaments";
+import { leagues, tournamentRounds, tournaments, tournamentTeams } from "../../db/tournaments";
 import { LeaguesService } from "./leagues.service";
 import type {
   CreateFixtureDto,
@@ -258,6 +258,19 @@ export class ScheduleService {
       const team1Id = input.team1Id ?? fixture.team1_id;
       const team2Id = input.team2Id ?? fixture.team2_id;
       await this.checkTeams(tx, tournamentId, team1Id, team2Id);
+      const nextDate =
+        input.date === undefined ? undefined : new Date(input.date);
+      if (fixture.roundId && nextDate) {
+        const [round] = await tx
+          .select({ deadline: tournamentRounds.deadline })
+          .from(tournamentRounds)
+          .where(eq(tournamentRounds.id, fixture.roundId));
+        if (round && nextDate.getTime() < round.deadline.getTime()) {
+          throw new ConflictException(
+            "Fixture date cannot be earlier than its assigned round deadline",
+          );
+        }
+      }
       await tx
         .update(matches)
         .set({
@@ -265,7 +278,7 @@ export class ScheduleService {
           team2_id: team2Id,
           matchNumber: input.matchNumber,
           venue: input.venue,
-          date: input.date === undefined ? undefined : new Date(input.date),
+          date: nextDate,
         })
         .where(eq(matches.id, fixtureId));
     });
