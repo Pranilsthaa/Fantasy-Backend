@@ -1,4 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
+import { ApiErrorDto } from "../../../documentation/response.dto";
 import { Transform } from "class-transformer";
 import {
   IsEmail,
@@ -71,6 +72,14 @@ export class RedeemFantasyInvitationDto {
   token!: string;
 }
 
+export class FantasyInviteConflictDto extends ApiErrorDto {
+  @ApiPropertyOptional({ type: String, enum: ["FANTASY_SQUAD_REQUIRED"] })
+  code?: "FANTASY_SQUAD_REQUIRED";
+
+  @ApiPropertyOptional({ type: String, format: "uuid" })
+  tournamentId?: string;
+}
+
 export class FantasyGroupSummaryDto {
   @ApiProperty({ type: String, format: "uuid" }) id!: string;
   @ApiProperty({ type: String, format: "uuid" }) tournamentId!: string;
@@ -121,6 +130,7 @@ export class FantasyStandingsPageDto {
   @ApiProperty({ type: String, format: "uuid", nullable: true })
   groupId!: string | null;
   @ApiProperty({ type: String, nullable: true }) groupName!: string | null;
+  @ApiProperty({ type: Boolean }) isOwner!: boolean;
   @ApiProperty({ type: Boolean }) pointsPending!: boolean;
   @ApiProperty({ type: () => FantasyStandingRowDto, nullable: true })
   myStanding!: FantasyStandingRowDto | null;

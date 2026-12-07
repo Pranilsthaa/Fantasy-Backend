@@ -139,14 +139,20 @@ export class FantasyGroupService {
         fl.tournament_id as "tournamentId",
         fl.name,
         (fl.owner_id = ${userId}) as "isOwner",
-        coalesce(my_mem.is_active, false) as "isMember",
-        coalesce(counts.member_count, 0)::int as "memberCount",
+        (coalesce(my_mem.is_active, false) or (fl.owner_id = ${userId} and coalesce(fe.is_active, false))) as "isMember",
+        (coalesce(counts.member_count, 0) + case
+          when owner_entry.id is not null and owner_membership.id is null then 1 else 0
+        end)::int as "memberCount",
         fl.created_at as "createdAt"
       from fantasy_leagues fl
       left join fantasy_entries fe
         on fe.tournament_id = fl.tournament_id and fe.user_id = ${userId}
       left join fantasy_group_memberships my_mem
         on my_mem.fantasy_league_id = fl.id and my_mem.entry_id = fe.id and my_mem.is_active = true
+      left join fantasy_entries owner_entry
+        on owner_entry.tournament_id = fl.tournament_id and owner_entry.user_id = fl.owner_id and owner_entry.is_active
+      left join fantasy_group_memberships owner_membership
+        on owner_membership.fantasy_league_id = fl.id and owner_membership.entry_id = owner_entry.id and owner_membership.is_active
       left join (
         select fantasy_league_id, count(*)::int as member_count
         from fantasy_group_memberships
@@ -313,9 +319,15 @@ export class FantasyGroupService {
           ),
         );
       if (!entry) {
-        throw new ConflictException(
-          "Create your tournament fantasy squad before joining a private group",
-        );
+        if (inv.usesCount >= inv.maxUses) {
+          throw new ConflictException("Invitation has reached its maximum uses");
+        }
+        throw new ConflictException({
+          statusCode: 409,
+          code: "FANTASY_SQUAD_REQUIRED",
+          message: "Create your tournament fantasy squad before joining a private group",
+          tournamentId: group.tournamentId,
+        });
       }
 
       const [existingMembership] = await tx
@@ -329,7 +341,7 @@ export class FantasyGroupService {
         )
         .for("update");
 
-      if (existingMembership?.isActive) {
+      if (existingMembership?.isActive || group.ownerId === userId) {
         return {
           groupId: group.id,
           groupName: group.name,
@@ -377,11 +389,14 @@ export class FantasyGroupService {
     userId: string,
     tournamentId: string,
     page: number,
-    group: { id: string; name: string } | null,
+    group: { id: string; name: string; ownerId: string } | null,
   ) {
     const offset = (page - 1) * PAGE_SIZE;
-    const groupJoin = group
-      ? sql`inner join fantasy_group_memberships fgm on fgm.entry_id = fe.id and fgm.fantasy_league_id = ${group.id} and fgm.is_active = true`
+    const groupFilter = group
+      ? sql`and (fe.user_id = ${group.ownerId} or exists (
+          select 1 from fantasy_group_memberships fgm
+          where fgm.entry_id = fe.id and fgm.fantasy_league_id = ${group.id} and fgm.is_active = true
+        ))`
       : sql``;
 
     const [pageRes, myRes, pendingRuns] = await Promise.all([
@@ -407,10 +422,10 @@ export class FantasyGroupService {
             coalesce(cur_pts.pts, 0::numeric(16,4))::numeric(16,4) as total_points
           from fantasy_entries fe
           join users u on u.id = fe.user_id
-          ${groupJoin}
           left join cur_pts on cur_pts.entry_id = fe.id
           where fe.tournament_id = ${tournamentId}
             and fe.is_active = true
+            ${groupFilter}
         ),
         ranked as (
           select
@@ -450,10 +465,10 @@ export class FantasyGroupService {
             coalesce(cur_pts.pts, 0::numeric(16,4))::numeric(16,4) as total_points
           from fantasy_entries fe
           join users u on u.id = fe.user_id
-          ${groupJoin}
           left join cur_pts on cur_pts.entry_id = fe.id
           where fe.tournament_id = ${tournamentId}
             and fe.is_active = true
+            ${groupFilter}
         ),
         ranked as (
           select
@@ -486,6 +501,7 @@ export class FantasyGroupService {
       tournamentId,
       groupId: group?.id ?? null,
       groupName: group?.name ?? null,
+      isOwner: group?.ownerId === userId,
       pointsPending: pendingRuns.length > 0,
       myStanding: (myRes.rows[0] as unknown as FantasyStandingRowDto | undefined) ?? null,
       data: pageRes.rows as unknown as FantasyStandingRowDto[],
@@ -552,6 +568,7 @@ export class FantasyGroupService {
     return this.queryStandings(userId, tournamentId, page, {
       id: group.id,
       name: group.name,
+      ownerId: group.ownerId,
     });
   }
 }

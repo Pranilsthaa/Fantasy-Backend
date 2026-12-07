@@ -72,6 +72,7 @@ export class FantasyEntryService {
       .select({
         tournamentId: tournaments.id,
         tournamentName: tournaments.name,
+        timezone: tournaments.timezone,
         tournamentStatus: tournaments.status,
         isOpen: tournamentFantasyConfigs.isOpen,
         openedAt: tournamentFantasyConfigs.openedAt,
@@ -239,7 +240,7 @@ export class FantasyEntryService {
     );
     const now = await this.dbNow(this.database.db);
 
-    const [rounds, scoringRules, entryRows] = await Promise.all([
+    const [rounds, scoringRules, entryRows, poolTeams] = await Promise.all([
       this.database.db
         .select({
           id: tournamentRounds.id,
@@ -275,18 +276,29 @@ export class FantasyEntryService {
           ),
         )
         .limit(1),
+      this.database.db
+        .selectDistinct({ id: teams.id, name: teams.name, code: teams.code })
+        .from(tournamentPlayers)
+        .innerJoin(teams, eq(teams.id, tournamentPlayers.teamId))
+        .where(and(
+          eq(tournamentPlayers.tournamentId, tournamentId),
+          eq(tournamentPlayers.isActive, true),
+        ))
+        .orderBy(asc(teams.name), asc(teams.id)),
     ]);
 
     const mappedRounds = rounds.map((r) => ({
       ...r,
       isLocked: r.deadline.getTime() <= now.getTime(),
     }));
-    const editableRound = mappedRounds.find((r) => !r.isLocked) ?? null;
+    const closed = config.tournamentStatus === "completed" || config.tournamentStatus === "archived";
+    const editableRound = closed ? null : mappedRounds.find((r) => !r.isLocked) ?? null;
     const entry = entryRows[0] ?? null;
 
     return {
       tournamentId: config.tournamentId,
       tournamentName: config.tournamentName,
+      timezone: config.timezone,
       isOpen: config.isOpen,
       openedAt: config.openedAt,
       hasEntry: entry !== null,
@@ -294,6 +306,7 @@ export class FantasyEntryService {
       entryName: entry?.name ?? null,
       editableRound,
       rounds: mappedRounds,
+      poolTeams,
       ruleSet: {
         id: ruleSet.id,
         name: ruleSet.name,
@@ -430,7 +443,7 @@ export class FantasyEntryService {
       roundName: targetRound.name,
       roundDeadline: targetRound.deadline,
       isLocked:
-        resolved.status === "locked" ||
+        (resolved.roundId === targetRound.id && resolved.status === "locked") ||
         targetRound.deadline.getTime() <= now.getTime(),
       squadId: resolved.id,
       version: resolved.version,

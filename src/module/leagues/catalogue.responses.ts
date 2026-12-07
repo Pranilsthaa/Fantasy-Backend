@@ -20,6 +20,7 @@ export class RosterPlayerDto extends CataloguePlayerDto {
   @ApiProperty({ type: String, format: 'uuid' }) playerId!: string;
   @ApiProperty({ type: String, format: 'uuid' }) teamId!: string;
   @ApiProperty({ type: Boolean }) isActive!: boolean;
+  @ApiProperty({ type: String, nullable: true, example: '9.50' }) price!: string | null;
 }
 
 class PageResponseDto {

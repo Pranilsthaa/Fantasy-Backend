@@ -328,6 +328,7 @@ export class CatalogueService {
         teamId: tournamentPlayers.teamId,
         role: tournamentPlayers.role,
         isActive: tournamentPlayers.isActive,
+        price: tournamentPlayers.price,
       })
       .from(tournamentPlayers)
       .innerJoin(players, eq(players.id, tournamentPlayers.playerId))

@@ -4,7 +4,7 @@ import { CurrentUser, Public } from '../../auth/auth.decorators';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { ApiErrorDto } from '../../documentation/response.dto';
 import { leagueInput, PageDto } from './leagues.dto';
-import { CreateFixtureDto, EditFixtureDto, FixtureStatusDto, PublishedScheduleDto, PublicScheduleQueryDto, PublicTournamentPageDto, scheduleFilters, ScheduleDto } from './schedule.dto';
+import { CreateFixtureDto, EditFixtureDto, FixtureStatusDto, PublishedScheduleDto, PublicScheduleQueryDto, PublicTournamentPageDto, scheduleFilters, ScheduleDto, StaffScheduleDto } from './schedule.dto';
 import { ScheduleService } from './schedule.service';
 
 const uuid = { type: 'string', format: 'uuid' } as const;
@@ -25,7 +25,7 @@ export class ScheduleController {
   @Get()
   @ApiOperation({ summary: 'Read the tournament schedule as league staff' })
   @ApiQuery({ name: 'page', required: false, type: String })
-  @ApiResponse({ status: 200, type: ScheduleDto })
+  @ApiResponse({ status: 200, type: StaffScheduleDto })
   list(
     @CurrentUser() user: AuthenticatedUser,
     @Param('leagueId', ParseUUIDPipe) leagueId: string,

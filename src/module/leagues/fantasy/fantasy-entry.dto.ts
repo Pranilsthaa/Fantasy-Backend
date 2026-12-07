@@ -187,9 +187,16 @@ export class FantasyOverviewRoundDto {
   @ApiProperty({ type: Boolean }) isLocked!: boolean;
 }
 
+export class FantasyPoolTeamDto {
+  @ApiProperty({ type: String, format: "uuid" }) id!: string;
+  @ApiProperty({ type: String }) name!: string;
+  @ApiProperty({ type: String }) code!: string;
+}
+
 export class FantasyTournamentOverviewDto {
   @ApiProperty({ type: String, format: "uuid" }) tournamentId!: string;
   @ApiProperty({ type: String }) tournamentName!: string;
+  @ApiProperty({ type: String }) timezone!: string;
   @ApiProperty({ type: Boolean }) isOpen!: boolean;
   @ApiProperty({ type: String, format: "date-time", nullable: true })
   openedAt!: Date | null;
@@ -201,6 +208,8 @@ export class FantasyTournamentOverviewDto {
   editableRound!: FantasyOverviewRoundDto | null;
   @ApiProperty({ type: () => [FantasyOverviewRoundDto] })
   rounds!: FantasyOverviewRoundDto[];
+  @ApiProperty({ type: () => [FantasyPoolTeamDto] })
+  poolTeams!: FantasyPoolTeamDto[];
   @ApiProperty({ type: "object", additionalProperties: true })
   ruleSet!: Record<string, unknown>;
 }

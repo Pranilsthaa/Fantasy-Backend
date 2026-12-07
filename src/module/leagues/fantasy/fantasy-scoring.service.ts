@@ -529,6 +529,7 @@ export class FantasyScoringService {
       .select({
         id: scoringRuns.id,
         matchId: scoringRuns.matchId,
+        matchNumber: matches.matchNumber,
         roundId: scoringRuns.roundId,
         revisionId: scoringRuns.revisionId,
         ruleSetId: scoringRuns.ruleSetId,
@@ -541,6 +542,7 @@ export class FantasyScoringService {
         createdAt: scoringRuns.createdAt,
       })
       .from(scoringRuns)
+      .innerJoin(matches, eq(matches.id, scoringRuns.matchId))
       .where(eq(scoringRuns.tournamentId, tournamentId))
       .orderBy(desc(scoringRuns.createdAt))
       .limit(50);

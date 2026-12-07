@@ -30,6 +30,7 @@ import {
   FantasyGroupPageDto,
   FantasyGroupSummaryDto,
   FantasyInvitationSummaryDto,
+  FantasyInviteConflictDto,
   FantasyStandingsPageDto,
   RedeemFantasyInvitationDto,
 } from "./fantasy-group.dto";
@@ -204,6 +205,7 @@ export class FantasyInvitationController {
     summary: "Redeem a private fantasy group invite token using the user's tournament entry",
   })
   @ApiBody({ type: RedeemFantasyInvitationDto })
+  @ApiResponse({ status: 409, type: FantasyInviteConflictDto })
   @ApiResponse({
     status: 200,
     schema: {

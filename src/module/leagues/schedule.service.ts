@@ -135,6 +135,7 @@ export class ScheduleService {
         date: true,
         matchNumber: true,
         venue: true,
+        roundId: true,
         status: true,
       },
       with: { team1: { columns }, team2: { columns } },
@@ -210,7 +211,11 @@ export class ScheduleService {
     });
     if (!tournament)
       throw new NotFoundException("Published schedule not found");
-    return this.fixtures(tournament, page, status);
+    const schedule = await this.fixtures(tournament, page, status);
+    return {
+      ...schedule,
+      data: schedule.data.map(({ roundId: _roundId, ...fixture }) => fixture),
+    };
   }
 
   async create(
