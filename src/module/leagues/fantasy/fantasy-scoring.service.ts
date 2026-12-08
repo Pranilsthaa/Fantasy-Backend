@@ -136,35 +136,47 @@ export class FantasyScoringService {
 
   /**
    * Called inside ScoringService.publish's transaction when an official scorecard
-   * revision commits. Enqueues a durable scoring run if the fixture belongs to a
-   * fantasy round and the tournament has a published fantasy ruleset.
+   * revision commits. A fixture qualifies once it starts after fantasy opens.
    */
   async enqueueForPublishedRevision(
     tx: Transaction,
     params: {
       tournamentId: string;
       matchId: string;
-      roundId: string | null;
       revisionId: string;
     },
   ): Promise<string | null> {
-    if (!params.roundId) return null;
-
     const [config] = await tx
-      .select({ publishedRuleSetId: tournamentFantasyConfigs.publishedRuleSetId, fixtureBased: tournamentFantasyConfigs.fixtureBased })
+      .select({
+        ruleSetId: tournamentFantasyConfigs.publishedRuleSetId,
+        eligible: sql<boolean>`coalesce(${matches.startedAt} >= ${tournamentFantasyConfigs.openedAt}, false)`,
+      })
       .from(tournamentFantasyConfigs)
-      .where(eq(tournamentFantasyConfigs.tournamentId, params.tournamentId));
-    if (!config?.publishedRuleSetId || config.fixtureBased) return null;
+      .innerJoin(matches, eq(matches.tournamentId, tournamentFantasyConfigs.tournamentId))
+      .where(and(
+        eq(tournamentFantasyConfigs.tournamentId, params.tournamentId),
+        eq(tournamentFantasyConfigs.isOpen, true),
+        eq(matches.id, params.matchId),
+      ));
+    if (!config?.ruleSetId) return null;
+
+    // Corrections to old results use their existing scoring scope.
+    const previous = await tx.query.scoringRuns.findFirst({
+      columns: { roundId: true, ruleSetId: true, engineVersion: true },
+      where: and(eq(scoringRuns.matchId, params.matchId), eq(scoringRuns.tournamentId, params.tournamentId)),
+      orderBy: [desc(scoringRuns.isCurrent), desc(scoringRuns.createdAt)],
+    });
+    if (!previous && !config.eligible) return null;
 
     const [inserted] = await tx
       .insert(scoringRuns)
       .values({
         tournamentId: params.tournamentId,
         matchId: params.matchId,
-        roundId: params.roundId,
+        roundId: previous?.roundId ?? null,
         revisionId: params.revisionId,
-        ruleSetId: config.publishedRuleSetId,
-        engineVersion: FANTASY_ENGINE_VERSION,
+        ruleSetId: previous?.ruleSetId ?? config.ruleSetId,
+        engineVersion: previous?.engineVersion ?? FANTASY_ENGINE_VERSION,
         status: "pending",
         isCurrent: false,
       })
@@ -237,7 +249,7 @@ export class FantasyScoringService {
    * Processes a claimed scoring run atomically:
    * - Confirms the source stat revision is still published (aborts as superseded if stale)
    * - Evaluates player_match_points
-   * - Set-based locks & materializes carried-forward round snapshots for all eligible entries
+   * - Resolves immutable squads at the fixture cutoff for all eligible entries
    * - Set-based computes fantasy_entry_match_points (with captain & vice-captain fallback)
    * - Atomically switches is_current to this run
    */
@@ -247,21 +259,28 @@ export class FantasyScoringService {
   ): Promise<"completed" | "superseded" | "failed" | "skipped"> {
     try {
       return await this.database.db.transaction(async (tx) => {
+        const claimed = await tx.query.scoringRuns.findFirst({
+          columns: { revisionId: true, status: true, leasedBy: true },
+          where: eq(scoringRuns.id, runId),
+        });
+        if (claimed?.status !== "running" || claimed.leasedBy !== workerId) {
+          return "skipped";
+        }
+
+        // Match publication takes the revision lock first, then updates queued runs.
+        const [rev] = await tx
+          .select({ status: matchStatRevisions.status })
+          .from(matchStatRevisions)
+          .where(eq(matchStatRevisions.id, claimed.revisionId))
+          .for("share");
         const [run] = await tx
           .select()
           .from(scoringRuns)
           .where(eq(scoringRuns.id, runId))
           .for("update");
-        if (!run || run.status !== "running" || run.leasedBy !== workerId) {
+        if (run?.status !== "running" || run.leasedBy !== workerId) {
           return "skipped";
         }
-
-        // Verify the source revision is still the current published revision
-        const [rev] = await tx
-          .select({ status: matchStatRevisions.status })
-          .from(matchStatRevisions)
-          .where(eq(matchStatRevisions.id, run.revisionId))
-          .for("share");
 
         if (!rev || rev.status !== "published") {
           await tx
@@ -275,16 +294,17 @@ export class FantasyScoringService {
           return "superseded";
         }
 
-        const [round] = await tx
-          .select()
-          .from(tournamentRounds)
-          .where(eq(tournamentRounds.id, run.roundId));
+        const round = run.roundId
+          ? await tx.query.tournamentRounds.findFirst({
+              where: eq(tournamentRounds.id, run.roundId),
+            })
+          : undefined;
         const [ruleSet] = await tx
           .select()
           .from(fantasyRuleSets)
           .where(eq(fantasyRuleSets.id, run.ruleSetId));
-        if (!round || !ruleSet) {
-          throw new Error("Missing round or ruleset for scoring run");
+        if (!ruleSet || (run.roundId && !round)) {
+          throw new Error("Missing scoring scope or ruleset");
         }
 
         const resultRow = await tx
@@ -352,57 +372,70 @@ export class FantasyScoringService {
           );
         }
 
-        // Step A: Lock any draft squads for this round
-        await tx.execute(sql`
-          update fantasy_squads
-          set status = 'locked', locked_at = ${round.deadline}
-          where tournament_id = ${run.tournamentId}
-            and round_id = ${run.roundId}
-            and status = 'draft'
-        `);
+        // Complete historical jobs and corrections using their original round snapshots.
+        if (round) {
+          await tx.execute(sql`
+            update fantasy_squads
+            set status = 'locked', locked_at = ${round.deadline}
+            where tournament_id = ${run.tournamentId}
+              and round_id = ${run.roundId}
+              and status = 'draft'
+          `);
 
-        // Step B: Bulk-materialize carried-forward snapshots for all eligible entries in 1 pass
-        await tx.execute(sql`
-          with missing_carry as (
-            select distinct on (fs.entry_id)
-              fs.entry_id,
-              fs.id as source_squad_id,
-              fs.version
-            from fantasy_squads fs
-            join tournament_rounds tr on tr.id = fs.round_id
-            where fs.tournament_id = ${run.tournamentId}
-              and tr.number < ${round.number}
-              and not exists (
-                select 1 from fantasy_squads cur
-                where cur.entry_id = fs.entry_id
-                  and cur.round_id = ${run.roundId}
+          // Step B: Bulk-materialize carried-forward snapshots for all eligible entries in 1 pass
+          await tx.execute(sql`
+            with missing_carry as (
+              select distinct on (fs.entry_id)
+                fs.entry_id,
+                fs.id as source_squad_id,
+                fs.version
+              from fantasy_squads fs
+              join tournament_rounds tr on tr.id = fs.round_id
+              where fs.tournament_id = ${run.tournamentId}
+                and tr.number < ${round.number}
+                and not exists (
+                  select 1 from fantasy_squads cur
+                  where cur.entry_id = fs.entry_id
+                    and cur.round_id = ${run.roundId}
+                )
+              order by fs.entry_id, tr.number desc
+            ),
+            inserted_squads as (
+              insert into fantasy_squads (
+                entry_id, tournament_id, round_id, version, source_squad_id, status, locked_at
               )
-            order by fs.entry_id, tr.number desc
-          ),
-          inserted_squads as (
-            insert into fantasy_squads (
-              entry_id, tournament_id, round_id, version, source_squad_id, status, locked_at
+              select
+                mc.entry_id, ${run.tournamentId}, ${run.roundId}, mc.version, mc.source_squad_id, 'locked', ${round.deadline}
+              from missing_carry mc
+              returning id, source_squad_id
+            )
+            insert into fantasy_squad_picks (
+              squad_id, tournament_id, tournament_player_id, slot,
+              purchase_price, is_starting, is_captain, is_vice_captain
             )
             select
-              mc.entry_id, ${run.tournamentId}, ${run.roundId}, mc.version, mc.source_squad_id, 'locked', ${round.deadline}
-            from missing_carry mc
-            returning id, source_squad_id
-          )
-          insert into fantasy_squad_picks (
-            squad_id, tournament_id, tournament_player_id, slot,
-            purchase_price, is_starting, is_captain, is_vice_captain
-          )
-          select
-            ins.id, p.tournament_id, p.tournament_player_id, p.slot,
-            p.purchase_price, p.is_starting, p.is_captain, p.is_vice_captain
-          from inserted_squads ins
-          join fantasy_squad_picks p on p.squad_id = ins.source_squad_id
-        `);
+              ins.id, p.tournament_id, p.tournament_player_id, p.slot,
+              p.purchase_price, p.is_starting, p.is_captain, p.is_vice_captain
+            from inserted_squads ins
+            join fantasy_squad_picks p on p.squad_id = ins.source_squad_id
+          `);
+        }
 
-        // Step C: Set-based SQL entry points calculation for ALL eligible entries at once
-        // Supports captain multiplier + vice-captain fallback iff captain did not participate
+        // Resolve the last accepted save before the actual start using PostgreSQL timestamp precision.
+        const eligibleSquads = round ? sql`
+          select id, entry_id
+          from fantasy_squads
+          where tournament_id = ${run.tournamentId} and round_id = ${run.roundId} and status = 'locked'
+        ` : sql`
+          select distinct on (s.entry_id) s.id, s.entry_id
+          from fantasy_squads s
+          join matches m on m.id = ${run.matchId} and m.tournament_id = s.tournament_id
+          where s.tournament_id = ${run.tournamentId} and s.accepted_at < m.started_at
+          order by s.entry_id, s.version desc
+        `;
         await tx.execute(sql`
-          with squad_picks as (
+          with eligible_squads as (${eligibleSquads}),
+          squad_picks as (
             select
               s.id as squad_id,
               s.entry_id,
@@ -411,14 +444,11 @@ export class FantasyScoringService {
               p.is_vice_captain,
               pmp.points as base_points,
               (pmp.tournament_player_id is not null) as participated
-            from fantasy_squads s
+            from eligible_squads s
             join fantasy_squad_picks p on p.squad_id = s.id and p.is_starting = true
             left join player_match_points pmp
               on pmp.run_id = ${run.id}
               and pmp.tournament_player_id = p.tournament_player_id
-            where s.tournament_id = ${run.tournamentId}
-              and s.round_id = ${run.roundId}
-              and s.status = 'locked'
           ),
           captain_status as (
             select
@@ -579,8 +609,7 @@ export class FantasyScoringService {
           runId: fantasyEntryMatchPoints.runId,
           matchId: scoringRuns.matchId,
           matchNumber: matches.matchNumber,
-          roundId: fantasyEntryMatchPoints.roundId,
-          roundNumber: tournamentRounds.number,
+          lockedAt: matches.startedAt,
           squadId: fantasyEntryMatchPoints.squadId,
           points: fantasyEntryMatchPoints.points,
           captainMultiplier: fantasyRuleSets.captainMultiplier,
@@ -596,10 +625,6 @@ export class FantasyScoringService {
         )
         .innerJoin(matches, eq(matches.id, scoringRuns.matchId))
         .innerJoin(
-          tournamentRounds,
-          eq(tournamentRounds.id, fantasyEntryMatchPoints.roundId),
-        )
-        .innerJoin(
           fantasyRuleSets,
           eq(fantasyRuleSets.id, scoringRuns.ruleSetId),
         )
@@ -609,7 +634,7 @@ export class FantasyScoringService {
             eq(fantasyEntryMatchPoints.entryId, entry.id),
           ),
         )
-        .orderBy(asc(tournamentRounds.number), asc(matches.matchNumber)),
+        .orderBy(asc(matches.date), asc(matches.matchNumber)),
       this.database.db
         .select({ matchId: scoringRuns.matchId })
         .from(scoringRuns)
@@ -719,8 +744,7 @@ export class FantasyScoringService {
         runId: m.runId,
         matchId: m.matchId,
         matchNumber: m.matchNumber,
-        roundId: m.roundId,
-        roundNumber: m.roundNumber,
+        lockedAt: m.lockedAt,
         points: m.points,
         recalculationPending: pendingMatchIds.has(m.matchId),
         completedAt: m.completedAt,

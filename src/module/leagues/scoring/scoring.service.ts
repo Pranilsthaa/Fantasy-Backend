@@ -539,7 +539,6 @@ export class ScoringService {
         await this.fantasyScoring.enqueueForPublishedRevision(tx, {
           tournamentId,
           matchId: fixtureId,
-          roundId: fixture.roundId,
           revisionId: row.id,
         });
         const next = await this.bump(tx, state, { correcting: false });

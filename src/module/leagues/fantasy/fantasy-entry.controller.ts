@@ -51,7 +51,7 @@ export class FantasyEntryController {
 
   @Get()
   @ApiOperation({
-    summary: "Read tournament fantasy availability, rules, rounds, and entry status",
+    summary: "Read tournament fantasy availability, rules, next editable fixture, and entry status",
   })
   @ApiResponse({ status: 200, type: FantasyTournamentOverviewDto })
   getOverview(
@@ -79,16 +79,16 @@ export class FantasyEntryController {
 
   @Get("entry")
   @ApiOperation({
-    summary: "Read the signed-in user's tournament entry and resolved round squad",
+    summary: "Read the signed-in user's tournament entry and squad as of fixture start",
   })
-  @ApiQuery({ name: "roundId", required: false, type: String })
+  @ApiQuery({ name: "matchId", required: false, type: String })
   @ApiResponse({ status: 200, type: FantasyEntrySquadResponseDto })
   getEntry(
     @CurrentUser() user: AuthenticatedUser,
     @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
     @Query(leagueInput(FantasyEntryQueryDto)) query: FantasyEntryQueryDto,
   ) {
-    return this.entries.getEntry(user.id, tournamentId, query.roundId);
+    return this.entries.getEntry(user.id, tournamentId, query.matchId);
   }
 
   @Put("entry/squad")

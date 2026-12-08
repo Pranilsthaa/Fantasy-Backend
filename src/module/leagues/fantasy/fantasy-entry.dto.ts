@@ -44,12 +44,13 @@ export class FantasyEntryQueryDto {
   @ApiPropertyOptional({ type: String, format: "uuid" })
   @ValidateIf((_o, value) => value !== undefined)
   @IsUUID()
-  roundId?: string;
+  matchId?: string;
 }
 
 export class SquadPickInputDto {
   @ApiProperty({ type: String, format: "uuid" })
   @IsUUID()
+  @Transform(({ value }) => typeof value === "string" ? value.toLowerCase() : value)
   tournamentPlayerId!: string;
 
   @ApiProperty({ type: "integer", minimum: 1, maximum: 50, example: 1 })
@@ -87,14 +88,13 @@ export class SaveSquadDto {
   @Length(1, 100)
   entryName?: string;
 
-  @ApiPropertyOptional({
+  @ApiProperty({
     type: String,
     format: "uuid",
-    description: "Target open round ID. Defaults to the next open round.",
+    description: "Next upcoming fixture shown when opening the squad editor.",
   })
-  @ValidateIf((_o, value) => value !== undefined)
   @IsUUID()
-  roundId?: string;
+  matchId!: string;
 
   @ApiPropertyOptional({
     type: "integer",
@@ -161,14 +161,12 @@ export class FantasyEntrySquadResponseDto {
   @ApiProperty({ type: String, format: "uuid" }) entryId!: string;
   @ApiProperty({ type: String }) entryName!: string;
   @ApiProperty({ type: String, format: "uuid" }) tournamentId!: string;
-  @ApiProperty({ type: String, format: "uuid" }) roundId!: string;
-  @ApiProperty({ type: "integer" }) roundNumber!: number;
-  @ApiProperty({ type: String }) roundName!: string;
-  @ApiProperty({ type: String, format: "date-time" }) roundDeadline!: Date;
+  @ApiProperty({ type: String, format: "uuid", nullable: true }) matchId!: string | null;
+  @ApiProperty({ type: "integer", nullable: true }) matchNumber!: number | null;
+  @ApiProperty({ type: String, format: "date-time", nullable: true }) lockedAt!: Date | null;
   @ApiProperty({ type: Boolean }) isLocked!: boolean;
   @ApiProperty({ type: String, format: "uuid" }) squadId!: string;
   @ApiProperty({ type: "integer" }) version!: number;
-  @ApiProperty({ type: Boolean }) isCarriedForward!: boolean;
   @ApiProperty({ type: "integer" }) transferLimit!: number;
   @ApiProperty({ type: "integer" }) transfersUsed!: number;
   @ApiProperty({ type: "integer" }) transfersRemaining!: number;
@@ -179,12 +177,10 @@ export class FantasyEntrySquadResponseDto {
   picks!: SquadPickResponseDto[];
 }
 
-export class FantasyOverviewRoundDto {
+export class FantasyOverviewFixtureDto {
   @ApiProperty({ type: String, format: "uuid" }) id!: string;
-  @ApiProperty({ type: "integer" }) number!: number;
-  @ApiProperty({ type: String }) name!: string;
-  @ApiProperty({ type: String, format: "date-time" }) deadline!: Date;
-  @ApiProperty({ type: Boolean }) isLocked!: boolean;
+  @ApiProperty({ type: "integer" }) matchNumber!: number;
+  @ApiProperty({ type: String, format: "date-time" }) date!: Date;
 }
 
 export class FantasyPoolTeamDto {
@@ -204,10 +200,8 @@ export class FantasyTournamentOverviewDto {
   @ApiProperty({ type: String, format: "uuid", nullable: true })
   entryId!: string | null;
   @ApiProperty({ type: String, nullable: true }) entryName!: string | null;
-  @ApiProperty({ type: () => FantasyOverviewRoundDto, nullable: true })
-  editableRound!: FantasyOverviewRoundDto | null;
-  @ApiProperty({ type: () => [FantasyOverviewRoundDto] })
-  rounds!: FantasyOverviewRoundDto[];
+  @ApiProperty({ type: () => FantasyOverviewFixtureDto, nullable: true })
+  editableFixture!: FantasyOverviewFixtureDto | null;
   @ApiProperty({ type: () => [FantasyPoolTeamDto] })
   poolTeams!: FantasyPoolTeamDto[];
   @ApiProperty({ type: "object", additionalProperties: true })
@@ -216,8 +210,8 @@ export class FantasyTournamentOverviewDto {
 
 export class FantasyTransferItemDto {
   @ApiProperty({ type: String, format: "uuid" }) id!: string;
-  @ApiProperty({ type: String, format: "uuid" }) roundId!: string;
-  @ApiProperty({ type: "integer" }) roundNumber!: number;
+  @ApiProperty({ type: String, format: "uuid", nullable: true }) matchId!: string | null;
+  @ApiProperty({ type: "integer", nullable: true }) matchNumber!: number | null;
   @ApiProperty({ type: String, format: "uuid" }) outgoingPlayerId!: string;
   @ApiProperty({ type: String }) outgoingPlayerName!: string;
   @ApiProperty({ type: String, format: "uuid" }) incomingPlayerId!: string;

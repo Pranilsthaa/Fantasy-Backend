@@ -62,6 +62,26 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       [playerA, teamA, 'Verified player A', 'BAT', 10, playerB, teamB, 'Verified player B', 'BWL', 9],
     );
     await pool.query('insert into matches (id, match_number, team1_id, team2_id, venue, date) values ($1, $2, $3, $4, $5, now())', [legacyMatch, 900001, teamA, teamB, 'Legacy ground']);
+    const beforeFixtureSquads = { ...journal, entries: journal.entries.filter((e: { idx: number }) => e.idx < 12) };
+    writeFileSync(join(tempMigrations, 'meta/_journal.json'), JSON.stringify(beforeFixtureSquads));
+    for (const item of beforeFixtureSquads.entries) copyFileSync(`drizzle/${item.tag}.sql`, join(tempMigrations, `${item.tag}.sql`));
+    await migrate(db, { migrationsFolder: tempMigrations });
+    await db.insert(tables.leagues).values({ id: league, ownerId: userId, name: 'Local cricket', slug: league });
+    await db.insert(tables.tournaments).values([
+      { id: tournament, leagueId: league, name: 'First edition', season: '2026' },
+      { id: otherTournament, leagueId: league, name: 'Second edition', season: '2027' },
+    ]);
+    await db.insert(tables.tournamentRounds).values([
+      { id: round1, tournamentId: tournament, number: 1, name: 'Round 1', deadline: new Date('2030-01-01T00:00:00Z') },
+      { id: round2, tournamentId: tournament, number: 2, name: 'Round 2', deadline: new Date('2030-01-02T00:00:00Z') },
+      { id: otherRound, tournamentId: otherTournament, number: 1, name: 'Round 1', deadline: new Date('2031-01-01T00:00:00Z') },
+    ]);
+    await db.insert(tables.fantasyEntries).values({ id: entry, tournamentId: tournament, userId, name: 'My squad' });
+    await pool.query(
+      `insert into fantasy_squads (id, entry_id, tournament_id, round_id, version, status, locked_at, source_squad_id)
+        values ($1, $2, $3, $4, 1, 'locked', now(), null), ($5, $2, $3, $6, 2, 'draft', null, $1)`,
+      [squad, entry, tournament, round1, laterSquad, round2],
+    );
     await migrate(db, { migrationsFolder: 'drizzle' });
 
     process.env.DATABASE_URL = testUrl;
@@ -73,11 +93,6 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
     await client.query('BEGIN');
     transactionStarted = true;
     const fixture = drizzle(client, { schema: tables });
-    await fixture.insert(tables.leagues).values({ id: league, ownerId: userId, name: 'Local cricket', slug: league });
-    await fixture.insert(tables.tournaments).values([
-      { id: tournament, leagueId: league, name: 'First edition', season: '2026' },
-      { id: otherTournament, leagueId: league, name: 'Second edition', season: '2027' },
-    ]);
     await fixture.insert(tables.tournamentTeams).values([
       { tournamentId: tournament, teamId: teamA }, { tournamentId: tournament, teamId: teamB },
       { tournamentId: otherTournament, teamId: teamA }, { tournamentId: otherTournament, teamId: teamB },
@@ -86,11 +101,6 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       { id: rosterA, tournamentId: tournament, playerId: playerA, teamId: teamA, role: 'BAT', price: '9.50' },
       { id: rosterB, tournamentId: tournament, playerId: playerB, teamId: teamB, role: 'BWL', price: '8.50' },
       { id: otherRoster, tournamentId: otherTournament, playerId: playerA, teamId: teamA, role: 'BAT', price: '7.50' },
-    ]);
-    await fixture.insert(tables.tournamentRounds).values([
-      { id: round1, tournamentId: tournament, number: 1, name: 'Round 1', deadline: new Date('2030-01-01T00:00:00Z') },
-      { id: round2, tournamentId: tournament, number: 2, name: 'Round 2', deadline: new Date('2030-01-02T00:00:00Z') },
-      { id: otherRound, tournamentId: otherTournament, number: 1, name: 'Round 1', deadline: new Date('2031-01-01T00:00:00Z') },
     ]);
     await fixture.insert(tables.matches).values({ id: match, tournamentId: tournament, roundId: round1, matchNumber: 1, team1_id: teamA, team2_id: teamB, venue: 'Local ground', date: new Date('2030-01-01T10:00:00Z') });
     await fixture.insert(tables.matchPlayers).values([
@@ -110,14 +120,9 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       { id: fantasyTwo, tournamentId: tournament, ownerId: userId, name: 'Office' },
       { id: otherFantasy, tournamentId: otherTournament, ownerId: userId, name: 'Next year' },
     ]);
-    await fixture.insert(tables.fantasyEntries).values({ id: entry, tournamentId: tournament, userId, name: 'My squad' });
     await fixture.insert(tables.fantasyGroupMemberships).values([
       { fantasyLeagueId: fantasy, entryId: entry, tournamentId: tournament },
       { fantasyLeagueId: fantasyTwo, entryId: entry, tournamentId: tournament },
-    ]);
-    await fixture.insert(tables.fantasySquads).values([
-      { id: squad, entryId: entry, tournamentId: tournament, roundId: round1, status: 'locked', lockedAt: new Date() },
-      { id: laterSquad, entryId: entry, tournamentId: tournament, roundId: round2, sourceSquadId: squad },
     ]);
     await fixture.insert(tables.fantasySquadPicks).values({ squadId: squad, tournamentId: tournament, tournamentPlayerId: rosterA, slot: 1, purchasePrice: '9.50', isStarting: true, isCaptain: true });
     await fixture.insert(tables.scoringRuns).values({ id: run, tournamentId: tournament, matchId: match, roundId: round1, revisionId: revision, ruleSetId: rules, engineVersion: 'schema-fixture', isCurrent: true, status: 'completed', completedAt: new Date() });
@@ -131,6 +136,12 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       client?.release();
       await app?.close();
       if (pool) {
+        await pool.query('delete from fantasy_squads where id = $1', [laterSquad]);
+        await pool.query('delete from fantasy_squads where id = $1', [squad]);
+        await pool.query('delete from fantasy_entries where id = $1', [entry]);
+        await pool.query('delete from tournament_rounds where tournament_id = any($1::uuid[])', [[tournament, otherTournament]]);
+        await pool.query('delete from tournaments where league_id = $1', [league]);
+        await pool.query('delete from leagues where id = $1', [league]);
         await pool.query('delete from matches where id = $1', [legacyMatch]);
         await pool.query('delete from players where id = any($1::uuid[])', [[playerA, playerB]]);
         await pool.query('delete from teams where id = any($1::uuid[])', [[teamA, teamB]]);
@@ -598,6 +609,17 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
     }
   }, 30000);
 
+  it('carries the latest historical squad version forward without changing the earlier snapshot', async () => {
+    const { rows } = await client.query(
+      'select id, version, accepted_at from fantasy_squads where entry_id = $1 order by version',
+      [entry],
+    );
+    expect(rows).toEqual([
+      { id: squad, version: 1, accepted_at: null },
+      { id: laterSquad, version: 2, accepted_at: expect.any(Date) },
+    ]);
+  });
+
   it('keeps legacy fixtures unassigned after migration', async () => {
     const { rows } = await client.query('select tournament_id, round_id from matches where id = $1', [legacyMatch]);
     expect(rows[0]).toEqual({ tournament_id: null, round_id: null });
@@ -803,16 +825,6 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
     }
   }, 30000);
 
-  // Exercise the old participant/scoring internals until checkpoint 2 replaces them.
-  async function seedLegacyRound(tournamentId: string, number: number, deadline: string) {
-    const roundId = id();
-    await pool.query(
-      'insert into tournament_rounds (id, tournament_id, number, name, deadline) values ($1, $2, $3, $4, $5)',
-      [roundId, tournamentId, number, `Round ${number}`, deadline],
-    );
-    return { id: roundId };
-  }
-
   it('creates fantasy entries, validates squads/transfers, enforces idempotency, concurrency, carry-forward, and late entries', async () => {
     const jwt = new JwtService();
     const ownerId = id(), managerA = id(), managerB = id();
@@ -867,7 +879,8 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const rBwl1 = regByPlayer.get(pBwl1.id)!;
       const rBwl2 = regByPlayer.get(pBwl2.id)!;
 
-      const fx1 = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Stadium', date: '2031-06-01T10:00:00Z' })).json() as { id: string };
+      const fx1 = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Stadium', date: '2020-06-01T10:00:00Z' })).json() as { id: string };
+      const fx2 = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 2, team1Id: t1.id, team2Id: t2.id, venue: 'Stadium', date: '2031-06-02T10:00:00Z' })).json() as { id: string };
       await call('PUT', `${fSetup}/rules`, {
         name: 'Entry Rules',
         squadSize: 2,
@@ -879,9 +892,6 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         roleLimits: { BAT: { min: 1, max: 1 }, BWL: { min: 1, max: 1 } },
         scoringRules: [{ statKey: 'runs', pointsPerUnit: '1.0000' }],
       });
-      const round1Res = await seedLegacyRound(tr.id, 1, '2031-06-01T09:00:00Z');
-      const round2Res = await seedLegacyRound(tr.id, 2, '2031-06-02T09:00:00Z');
-      await pool.query('update matches set round_id = $1 where id = $2', [round1Res.id, fx1.id]);
       await call('PATCH', `${fSetup}/players`, {
         players: [
           { registrationId: rBat1, price: '9.50' },
@@ -892,18 +902,18 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       });
       expect((await call('PUT', `${tBase}/schedule/publish`)).status).toBe(200);
       expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
-      await pool.query('update tournament_fantasy_configs set fixture_based = false where tournament_id = $1', [tr.id]);
 
       // Overview & filtered player pool
-      const overview = await (await call('GET', fPublic, undefined, tokenA)).json() as { hasEntry: boolean; editableRound: { id: string } };
+      const overview = await (await call('GET', fPublic, undefined, tokenA)).json() as { hasEntry: boolean; editableFixture: { id: string } };
       expect(overview.hasEntry).toBe(false);
-      expect(overview.editableRound.id).toBe(round1Res.id);
+      expect(overview.editableFixture.id).toBe(fx1.id);
 
       const batPool = await (await call('GET', `${fPublic}/players?role=BAT&search=Bat`, undefined, tokenA)).json() as { data: { registrationId: string }[] };
       expect(batPool.data).toHaveLength(2);
 
       // Budget overflow (12.00 + 9.00 > 20.00) -> 400
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Too Expensive',
         picks: [
           { tournamentPlayerId: rBat2, slot: 1, isStarting: true, isCaptain: true },
@@ -913,6 +923,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Role limit violation (2 BAT, 0 BWL) -> 400
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Bad Roles',
         picks: [
           { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
@@ -922,6 +933,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // First valid save -> creates entry & initial squad (0 transfers spent)
       const save1Res = await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Manager A XI',
         picks: [
           { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
@@ -934,6 +946,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Captain-only change -> 0 transfers spent, version increments to 2
       const capEditRes = await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         expectedVersion: 1,
         picks: [
           { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isViceCaptain: true },
@@ -946,6 +959,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Stale version -> 409
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         expectedVersion: 1,
         picks: [
           { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
@@ -955,6 +969,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Swap without requestId -> 400
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         expectedVersion: 2,
         picks: [
           { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
@@ -966,6 +981,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const swapReq1 = id(), swapReq2 = id();
       const [swapA, swapB] = await Promise.all([
         call('PUT', `${fPublic}/entry/squad`, {
+          matchId: fx1.id,
           expectedVersion: 2,
           requestId: swapReq1,
           picks: [
@@ -974,6 +990,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
           ],
         }, tokenA),
         call('PUT', `${fPublic}/entry/squad`, {
+          matchId: fx1.id,
           expectedVersion: 2,
           requestId: swapReq2,
           picks: [
@@ -991,6 +1008,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Idempotent retry of the winning transfer request returns the exact saved response without spending another transfer
       const retryRes = await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         expectedVersion: 2,
         requestId: winnerReqId,
         picks: [
@@ -1006,38 +1024,50 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(transfers.data).toHaveLength(1);
       expect(transfers.data[0]!.requestId).toBe(winnerReqId);
 
-      // Lock Round 1 -> Manager A carries forward into Round 2; editing Round 2 preserves locked Round 1
-      await pool.query(`update tournament_rounds set deadline = now() - interval '1 minute' where id = $1`, [round1Res.id]);
-      const carried = await (await call('GET', `${fPublic}/entry`, undefined, tokenA)).json() as { roundId: string; isCarriedForward: boolean; version: number };
-      expect(carried).toMatchObject({ roundId: round2Res.id, isCarriedForward: true, version: 3 });
+      // Rescheduling the next fixture changes which editor is valid without locking a lineup.
+      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}`, { date: '2031-06-03T10:00:00Z' })).status).toBe(204);
+      expect((await call('GET', fPublic, undefined, tokenA).then((res) => res.json()))).toMatchObject({ editableFixture: { id: fx2.id } });
+      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}`, { date: '2031-06-01T10:00:00Z' })).status).toBe(204);
 
-      // Round 2 captain edit creates new Round 2 squad with source_squad_id and locks Round 1
-      const r2Edit = await call('PUT', `${fPublic}/entry/squad`, {
-        expectedVersion: 3,
-        picks: [
-          { tournamentPlayerId: rBat1, slot: 1, isStarting: true },
-          { tournamentPlayerId: rBwl2, slot: 2, isStarting: true, isCaptain: true },
-        ].map((p, idx) => idx === 0 && winnerReqId === swapReq2 ? { ...p, tournamentPlayerId: rBat2 } : p),
+      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}/status`, { status: 'live' })).status).toBe(204);
+      const current = await (await call('GET', `${fPublic}/entry`, undefined, tokenA)).json() as { version: number; picks: { tournamentPlayerId: string; slot: number; isStarting: boolean }[] };
+      expect(current).toMatchObject({ matchId: fx2.id, isLocked: false, version: 3 });
+      const newPicks = current.picks.map(({ tournamentPlayerId, slot, isStarting }) => ({
+        tournamentPlayerId, slot, isStarting, isCaptain: slot === 2,
+      }));
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id, expectedVersion: 3, picks: newPicks,
+      }, tokenA)).status).toBe(409);
+      const updated = await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx2.id, expectedVersion: 3, picks: newPicks,
       }, tokenA);
-      expect(r2Edit.status).toBe(200);
-      const r2Body = await r2Edit.json() as { roundId: string; isCarriedForward: boolean; version: number };
-      expect(r2Body).toMatchObject({ roundId: round2Res.id, isCarriedForward: false, version: 4 });
+      expect(updated.status).toBe(200);
+      expect(await updated.json()).toMatchObject({ matchId: fx2.id, version: 4, transfersUsed: 1 });
+      const locked = await (await call('GET', `${fPublic}/entry?matchId=${fx1.id}`, undefined, tokenA)).json();
+      expect(locked).toMatchObject({ matchId: fx1.id, version: 3, isLocked: true, lockedAt: expect.any(String) });
+      const firstSquad = await pool.query('select version, accepted_at from fantasy_squads where id = $1', [save1.squadId]);
+      expect(firstSquad.rows[0]).toMatchObject({ version: 1, accepted_at: expect.any(Date) });
 
-      const r1SquadRow = await pool.query('select status, locked_at from fantasy_squads where id = $1', [save1.squadId]);
-      expect(r1SquadRow.rows[0].status).toBe('locked');
-      expect(r1SquadRow.rows[0].locked_at).not.toBeNull();
-
-      // Late entry: Manager B joins after Round 1 locks -> starts on Round 2, 404 for Round 1
+      // A late entry starts with the next fixture and its first squad costs no transfers.
       const lateSave = await call('PUT', `${fPublic}/entry/squad`, {
-        entryName: 'Late Joiners',
-        picks: [
-          { tournamentPlayerId: rBat1, slot: 1, isStarting: true, isCaptain: true },
-          { tournamentPlayerId: rBwl2, slot: 2, isStarting: true },
-        ],
+        matchId: fx2.id, entryName: 'Late Joiners', picks: newPicks,
       }, tokenB);
       expect(lateSave.status).toBe(200);
-      expect(await lateSave.json()).toMatchObject({ roundId: round2Res.id, version: 1, transfersUsed: 0 });
-      expect((await call('GET', `${fPublic}/entry?roundId=${round1Res.id}`, undefined, tokenB)).status).toBe(404);
+      expect(await lateSave.json()).toMatchObject({ matchId: fx2.id, version: 1, transfersUsed: 0 });
+      expect((await call('GET', `${fPublic}/entry?matchId=${fx1.id}`, undefined, tokenB)).status).toBe(404);
+
+      const [start, racingSave] = await Promise.all([
+        call('PATCH', `${tBase}/schedule/fixtures/${fx2.id}/status`, { status: 'live' }),
+        call('PUT', `${fPublic}/entry/squad`, {
+          matchId: fx2.id, expectedVersion: 4, picks: newPicks,
+        }, tokenA),
+      ]);
+      expect(start.status).toBe(204);
+      expect([200, 409]).toContain(racingSave.status);
+      const afterStart = await (await call('GET', `${fPublic}/entry?matchId=${fx2.id}`, undefined, tokenA)).json();
+      expect(afterStart).toMatchObject({ isLocked: true, version: racingSave.ok ? 5 : 4 });
+      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fx2.id}/status`, { status: 'cancelled' })).status).toBe(204);
+      expect(await (await call('GET', fPublic, undefined, tokenA)).json()).toMatchObject({ editableFixture: null });
     } finally {
       await pool.query('delete from fantasy_transfers where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
       await pool.query('delete from fantasy_transfer_requests where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
@@ -1138,15 +1168,11 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
           { statKey: 'wickets', pointsPerUnit: '25.0000' },
         ],
       });
-      const r1 = await seedLegacyRound(tr.id, 1, '2032-07-01T09:00:00Z');
-      const r2 = await seedLegacyRound(tr.id, 2, '2032-07-02T09:00:00Z');
-      await pool.query('update matches set round_id = $1 where id = $2', [r1.id, fx1.id]);
-      await pool.query('update matches set round_id = $1 where id = $2', [r2.id, fx2.id]);
       expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
-      await pool.query('update tournament_fantasy_configs set fixture_based = false where tournament_id = $1', [tr.id]);
 
       // Manager A: rA1 (C, starting), rB1 (VC, starting), rA2 (bench -> 0 pts)
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Team A',
         picks: [
           { tournamentPlayerId: rA1, slot: 1, isStarting: true, isCaptain: true },
@@ -1157,6 +1183,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Manager B: rA3 (C, absent from lineup!), rA1 (VC, starting -> inherits 2x!), rB2 (bench)
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Team B',
         picks: [
           { tournamentPlayerId: rA3, slot: 1, isStarting: true, isCaptain: true },
@@ -1167,6 +1194,25 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Play & publish fx1 (1-over match): rA1 hits 6 runs (1st ball) then all-out/done -> 6 pts; rB1 takes 1 wicket -> 25 pts
       await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}/status`, { status: 'live' });
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx2.id,
+        expectedVersion: 1,
+        requestId: id(),
+        picks: [
+          { tournamentPlayerId: rA1, slot: 1, isStarting: true },
+          { tournamentPlayerId: rB2, slot: 2, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rA2, slot: 3, isStarting: false },
+        ],
+      }, tokenA)).status).toBe(200);
+      expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx2.id,
+        entryName: 'Late scoring entry',
+        picks: [
+          { tournamentPlayerId: rA1, slot: 1, isStarting: true, isCaptain: true },
+          { tournamentPlayerId: rB1, slot: 2, isStarting: true },
+          { tournamentPlayerId: rA2, slot: 3, isStarting: false },
+        ],
+      })).status).toBe(200);
       const sc1 = `${tBase}/schedule/fixtures/${fx1.id}/scorecard`;
       const setL1Res = await call('PUT', `${sc1}/lineups`, { overs: 1, team1: [rA1, rA2], team2: [rB1, rB2] });
       expect(setL1Res.status).toBe(200);
@@ -1236,7 +1282,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const afterCorr = await (await call('GET', `${fPublic}/entry/points`, undefined, tokenA)).json() as { totalPoints: string; pointsPending: boolean };
       expect(afterCorr).toMatchObject({ totalPoints: '91.0000', pointsPending: false });
 
-      // Abandoned fixture in Round 2 (carry-forward snapshot materialized automatically) -> 0.0000 points
+      // Abandoned second fixture -> 0.0000 points
       await call('PATCH', `${tBase}/schedule/fixtures/${fx2.id}/status`, { status: 'live' });
       const sc2 = `${tBase}/schedule/fixtures/${fx2.id}/scorecard`;
       const setL2 = await (await call('PUT', `${sc2}/lineups`, { overs: 1, team1: [rA1, rA2], team2: [rB1, rB2] })).json() as { version: number };
@@ -1247,6 +1293,12 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(finalA.totalPoints).toBe('91.0000');
       expect(finalA.matches).toHaveLength(2);
       expect(finalA.matches.find((m) => m.matchId === fx2.id)?.points).toBe('0.0000');
+
+      const latePoints = await (await call('GET', `${fPublic}/entry/points`)).json();
+      expect(latePoints).toMatchObject({
+        totalPoints: '0.0000',
+        matches: [{ matchId: fx2.id, points: '0.0000' }],
+      });
 
       const runsList = await (await call('GET', `${fSetup}/scoring-runs`)).json() as { data: { status: string }[] };
       expect(runsList.data.length).toBeGreaterThanOrEqual(3);
@@ -1350,13 +1402,11 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         roleLimits: {},
         scoringRules: [{ statKey: 'runs', pointsPerUnit: '1.0000' }],
       });
-      const round1Res = await seedLegacyRound(tr.id, 1, '2033-08-01T09:00:00Z');
-      await pool.query('update matches set round_id = $1 where id = $2', [round1Res.id, fx1.id]);
       expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
-      await pool.query('update tournament_fantasy_configs set fixture_based = false where tournament_id = $1', [tr.id]);
 
       // User A creates entry and Group 1 + Group 2 (auto-joined in both!)
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Alpha Squad',
         picks: [
           { tournamentPlayerId: r1, slot: 1, isStarting: true, isCaptain: true },
@@ -1385,6 +1435,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // User B & User C create entries (User B ties User A; User C picks 0-point players)
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Beta Squad',
         picks: [
           { tournamentPlayerId: r1, slot: 1, isStarting: true, isCaptain: true },
@@ -1392,6 +1443,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         ],
       }, tokenB)).status).toBe(200);
       expect((await call('PUT', `${fPublic}/entry/squad`, {
+        matchId: fx1.id,
         entryName: 'Gamma Squad',
         picks: [
           { tournamentPlayerId: r2, slot: 1, isStarting: true, isCaptain: true },
