@@ -1,6 +1,6 @@
 # Project memory
 
-Updated: 2026-12-07 (Asia/Kathmandu).
+Updated: 2026-12-08 (Asia/Kathmandu).
 
 ## Product requirements confirmed by the user
 
@@ -219,8 +219,7 @@ Owners/admins write and scorers read. Unused registrations can be removed.
 Fantasy prices remain optional until the fantasy workflow.
 
 Migration `0007_league_catalogue.sql` was verified on disposable local PostgreSQL,
-including an upgrade with existing records. It has not been applied to the hosted
-database. The private catalogue and tournament records stay out of legacy public
+including an upgrade with existing records, and applied to hosted Neon. The private catalogue and tournament records stay out of legacy public
 lists. Swagger documents the team and roster endpoints. All 64 tests, typecheck,
 and build passed. Next checkpoint is fixtures and schedules.
 
@@ -239,7 +238,7 @@ Published fixtures can go live or be cancelled. Completion comes with results.
 Fixture edits are blocked after play starts or participants have been recorded.
 
 Migration `0008_tournament_schedules.sql` was verified on disposable local
-PostgreSQL and has not been applied to the hosted database. All 64 tests
+PostgreSQL and applied to hosted Neon. All 64 tests
 (365 assertions), build, typecheck, and Swagger path/schema checks passed.
 Next checkpoint is cricket scorecards, statistics, and results.
 
@@ -269,8 +268,8 @@ A correction keeps the previous official score live until the new revision is
 published. Scorers can enter and undo deliveries and only owners/admins publish.
 
 Migration `0009_cricket_scoring.sql` and the end-to-end workflow passed on local
-PostgreSQL. Build, typecheck and all 67 tests passed. Migration 0009 is pending
-on the hosted database. See `docs/cricket-scoring.md` for supported rules,
+PostgreSQL. Build, typecheck and all 67 tests passed. Migration 0009 was
+applied to hosted Neon. See `docs/cricket-scoring.md` for supported rules,
 delivery inputs and current scoring limits. Next checkpoint is tournament
 reports and player/team statistics, then fantasy.
 
@@ -330,8 +329,8 @@ migration was required for reports. The fantasy phase follows.
   all enrolled teams and calculates the table from official result revisions.
 
 Backend typecheck and targeted Swagger and cricket tests passed for the bulk
-save change. Bulk save and publication from the mobile app still need live
-database verification.
+save change. The user confirmed live verification of bulk saves and
+scorecard publication from the mobile app.
 
 ## Fantasy entry and group decisions
 
@@ -349,7 +348,8 @@ The initial schema scopes entries, squads, transfers and scoring runs by group.
 The fantasy implementation needs to scope them by tournament and link groups
 through memberships that reference the shared entry. A league invitation grants
 membership in one group. It does not create a second squad or transfer allowance.
-The initial fantasy rule configuration and late-entry behavior are pending.
+Tournament rule configuration and late-entry behavior are implemented as described
+in the fantasy checkpoints below.
 
 Spectator Matches checkpoint 1 is implemented. Public `GET /api/tournaments`
 lists 16 published schedules per page, newest publication first. The public
@@ -364,8 +364,8 @@ See the sibling app's `matches-implementation-plan.md` for the next checkpoints.
 Derived from [Fantasy system design](docs/fantasy-system-design.md).
 
 - **Pre-checkpoint 0 — Product decisions (confirmed 2026-12-07)**: late entry allowed before the next open round's deadline (points from that round forward, no retroactive points); no automatic bench subs and vice-captain inherits multiplier only if captain did not participate; no-result/abandoned fixtures award 0 points; cricket rules/limits stay fully configurable per tournament (optional budget, squad/starter sizes, role/team caps, transfer allowance, captain multiplier, stat weights).
-- **Checkpoint 1 — Data inventory & tournament-scoped schema (complete 2026-12-07)**: refactored `src/db/fantasy.ts` from group-scoped to tournament-scoped (`tournament_fantasy_configs`, `fantasy_group_memberships`, `fantasy_transfer_requests`, unique `(tournament_id, user_id)` on `fantasy_entries`, nullable budget/maxPerTeam/prices, `uses_count` on `fantasy_invitations`, `version` + `source_squad_id` on `fantasy_squads`, tournament-scoped `scoring_runs` with lease/retry/superseded metadata and `running`/`superseded` enum values). Migration `0010_tournament_scoped_fantasy.sql` verified on disposable local PostgreSQL (both clean/legacy `0000..0010` and populated `0009 -> 0010` backfill rehearsal); not yet applied to hosted DB. Typecheck, build, and all 69 tests (470 assertions) passed.
+- **Checkpoint 1 — Data inventory & tournament-scoped schema (complete 2026-12-07)**: refactored `src/db/fantasy.ts` from group-scoped to tournament-scoped (`tournament_fantasy_configs`, `fantasy_group_memberships`, `fantasy_transfer_requests`, unique `(tournament_id, user_id)` on `fantasy_entries`, nullable budget/maxPerTeam/prices, `uses_count` on `fantasy_invitations`, `version` + `source_squad_id` on `fantasy_squads`, tournament-scoped `scoring_runs` with lease/retry/superseded metadata and `running`/`superseded` enum values). Migration `0010_tournament_scoped_fantasy.sql` verified on disposable local PostgreSQL (both clean/legacy `0000..0010` and populated `0009 -> 0010` backfill rehearsal); applied to hosted Neon. Typecheck, build, and all 69 tests (470 assertions) passed.
 - **Checkpoint 2 — Organizer setup, rounds & round lock (complete 2026-12-07)**: added `FantasySetupController`, `FantasySetupService`, and DTOs under `src/module/leagues/fantasy/` (7 endpoints under `/api/leagues/:leagueId/tournaments/:tournamentId/fantasy`: setup overview, draft ruleset/scoring-rule upsert, round create/edit/delete, fixture-to-round assignment, batch player pricing/eligibility, and explicit publish/open entries). Enforces DB-time round lock boundaries, strictly increasing deadlines, fixture-vs-round deadline guards (including in `ScheduleService.edit`), launch pool/budget/role/team viability checks, and post-launch rules/price freeze. Typecheck, build, Swagger checks, and all 70 tests (526 assertions) passed against local PostgreSQL.
 - **Checkpoint 3 — Entries, squads, transfers & snapshots (complete 2026-12-07)**: added `FantasyEntryController`, `FantasyEntryService`, and DTOs under `src/module/leagues/fantasy/` (5 JWT-protected endpoints under `/api/tournaments/:tournamentId/fantasy`: tournament fantasy overview, paginated/filtered active player pool, entry + resolved squad read, versioned squad save/transfer upsert, and paginated transfer history). Designed for high scale: locks only the user's `fantasy_entries` row (never the tournament row), uses lazy carry-forward snapshots (`source_squad_id` + set-based SQL `materializeRoundSnapshot` helper for scoring), zero N+1 queries, exact `BigInt` decimal budget math, DB-time deadline checks after locking, atomic multi-swap idempotency via `fantasy_transfer_requests`, diffing so captain/lineup edits spend 0 transfers, and late-entry support from the next open round forward. Typecheck, build, Swagger checks, and all 71 tests (552 assertions) passed against local PostgreSQL.
 - **Checkpoint 4 — Points engine, durable queue & corrections (complete 2026-12-07)**: added `FantasyScoringService` (`src/module/leagues/fantasy/fantasy-scoring.service.ts`) wired into `ScoringService.publish` so official scorecard revisions automatically enqueue pending `scoring_runs` in the same transaction (superseding older pending/failed runs while keeping previous official points live with `recalculationPending: true`). Implemented `FOR UPDATE SKIP LOCKED` durable job claiming with lease recovery and retry backoff, pure 4-decimal `BigInt` sport-scoped `evaluatePlayerMatchPoints` (0 points on `no_result`), and set-based SQL bulk snapshot materialization + entry match points calculation (with captain 2x and vice-captain fallback when captain did not participate, zero per-entry JS loops). Added organizer `GET .../fantasy/scoring-runs` & `POST .../fantasy/scoring-runs/drain` and participant `GET /api/tournaments/:tournamentId/fantasy/entry/points`. Typecheck, build, Swagger checks, and all 72 tests (581 assertions) passed against local PostgreSQL.
-- **Checkpoint 5 — Private groups, invitations & leaderboards (complete 2026-12-07)**: added `FantasyGroupController`, `FantasyInvitationController`, `FantasyGroupService`, and DTOs under `src/module/leagues/fantasy/` (private group creation with owner auto-membership, user's group list, SHA-256 hashed revocable/expiring/email-restricted invitations, row-locked atomic redemption at `POST /api/fantasy/invitations/redeem` with idempotent existing-member handling and no organizer-permission escalation, plus paginated SQL `RANK()` tournament-wide and member-only private-group standings with `myStanding` and `pointsPending`). Typecheck, build, Swagger checks, and all 73 tests (611 assertions) passed against local PostgreSQL. All five backend fantasy checkpoints are complete; migrations `0007`–`0010` remain pending on the hosted Neon database and mobile/app integration is next.
+- **Checkpoint 5 — Private groups, invitations & leaderboards (complete 2026-12-07)**: added `FantasyGroupController`, `FantasyInvitationController`, `FantasyGroupService`, and DTOs under `src/module/leagues/fantasy/` (private group creation with owner auto-membership, user's group list, SHA-256 hashed revocable/expiring/email-restricted invitations, row-locked atomic redemption at `POST /api/fantasy/invitations/redeem` with idempotent existing-member handling and no organizer-permission escalation, plus paginated SQL `RANK()` tournament-wide and member-only private-group standings with `myStanding` and `pointsPending`). Typecheck, build, Swagger checks, and all 73 tests (611 assertions) passed against local PostgreSQL. All five backend fantasy checkpoints are complete; the user confirmed that migrations `0007`–`0010` are applied to hosted Neon and mobile integration is complete.
