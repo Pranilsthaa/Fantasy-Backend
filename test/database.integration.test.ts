@@ -670,7 +670,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
     await rejectsSql('23503', 'insert into fantasy_entry_match_points (run_id,entry_id,squad_id,tournament_id,round_id,points) values ($1,$2,$3,$4,$5,100)', [run, entry, laterSquad, tournament, round1]);
   });
 
-  it('configures fantasy rules, rounds, pricing, round locks, and launch validation end-to-end', async () => {
+  it('configures fantasy from a published schedule and records the first live transition', async () => {
     const jwt = new JwtService();
     const ownerId = id(), scorerId = id();
     const leagueIds: string[] = [];
@@ -713,8 +713,8 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const roster = await (await call('GET', `${tBase}/players`)).json() as { data: { id: string; playerId: string }[] };
       expect(roster.data).toHaveLength(3);
 
-      const fx1 = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Main', date: '2030-05-01T10:00:00Z' })).json() as { id: string };
-      const fxUnassigned = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 2, team1Id: t2.id, team2Id: t1.id, venue: 'Side', date: '2030-05-02T10:00:00Z' })).json() as { id: string };
+      const delayed = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Main', date: '2020-01-01T10:00:00Z' })).json() as { id: string };
+      const status = `${tBase}/schedule/fixtures/${delayed.id}/status`;
 
       // Scorer can read setup, cannot write
       expect((await call('GET', fBase, undefined, scorerToken)).status).toBe(200);
@@ -740,19 +740,11 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       });
       expect(rulesRes.status).toBe(200);
 
-      // Rounds: reject past deadline, create R1 & R2, reject out-of-order deadline
-      expect((await call('POST', `${fBase}/rounds`, { number: 1, name: 'Past', deadline: '2020-01-01T00:00:00Z' })).status).toBe(400);
-      const r1 = await (await call('POST', `${fBase}/rounds`, { number: 1, name: 'Round 1', deadline: '2030-05-01T09:00:00Z' })).json() as { id: string };
-      expect((await call('POST', `${fBase}/rounds`, { number: 2, name: 'Bad Order', deadline: '2030-05-01T08:00:00Z' })).status).toBe(400);
-      const r2 = await (await call('POST', `${fBase}/rounds`, { number: 2, name: 'Round 2', deadline: '2030-05-02T09:00:00Z' })).json() as { id: string };
-
-      // Assign fixture to round; schedule reschedule before round deadline is rejected
-      expect((await call('PATCH', `${fBase}/fixtures/${fx1.id}/round`, { roundId: r1.id })).status).toBe(204);
-      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}`, { date: '2030-05-01T08:30:00Z' })).status).toBe(409);
-      // Unassigned fixture can still be freely edited
-      expect((await call('PATCH', `${tBase}/schedule/fixtures/${fxUnassigned.id}`, { venue: 'Side Updated' })).status).toBe(204);
-      // Cannot delete a round that has an assigned fixture
-      expect((await call('DELETE', `${fBase}/rounds/${r1.id}`)).status).toBe(409);
+      expect((await call('POST', `${fBase}/publish`)).status).toBe(409);
+      expect((await call('PUT', `${tBase}/schedule/publish`)).status).toBe(200);
+      expect((await call('POST', `${fBase}/publish`, undefined, scorerToken)).status).toBe(403);
+      expect((await call('POST', `${fBase}/rounds`, {})).status).toBe(404);
+      expect((await call('PATCH', `${fBase}/fixtures/${delayed.id}/round`, {})).status).toBe(404);
 
       // Publish fails before pricing active players
       expect((await call('POST', `${fBase}/publish`)).status).toBe(409);
@@ -775,24 +767,25 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect((await call('PATCH', `${fBase}/players`, { players: [{ registrationId: roster.data[0]!.id, price: '5.00' }] })).status).toBe(409);
       expect((await call('PATCH', `${fBase}/players`, { players: [{ registrationId: roster.data[2]!.id, isActive: false }] })).status).toBe(204);
 
-      // Concurrent round edits serialize cleanly
-      const [c1, c2] = await Promise.all([
-        call('PATCH', `${fBase}/rounds/${r2.id}`, { name: 'Round 2A' }),
-        call('PATCH', `${fBase}/rounds/${r2.id}`, { name: 'Round 2B' }),
-      ]);
-      expect([c1.status, c2.status]).toEqual([204, 204]);
-
-      // Lock boundary: once Round 1 deadline passes, edits/delete/fixture reassignment are blocked
-      await pool.query(`update tournament_rounds set deadline = now() - interval '1 minute' where id = $1`, [r1.id]);
-      expect((await call('PATCH', `${fBase}/rounds/${r1.id}`, { name: 'Too late' })).status).toBe(409);
-      expect((await call('DELETE', `${fBase}/rounds/${r1.id}`)).status).toBe(409);
-      expect((await call('PATCH', `${fBase}/fixtures/${fx1.id}/round`, { roundId: null })).status).toBe(409);
-
-      const setup = await (await call('GET', fBase)).json() as { isOpen: boolean; isFrozen: boolean; rounds: { id: string; isLocked: boolean; fixtureCount: number }[]; poolSummary: { activeRegistrations: number } };
+      const setup = await (await call('GET', fBase)).json() as { isOpen: boolean; isFrozen: boolean; poolSummary: { activeRegistrations: number } };
       expect(setup.isOpen).toBe(true);
       expect(setup.isFrozen).toBe(true);
-      expect(setup.rounds.find((r) => r.id === r1.id)).toMatchObject({ isLocked: true, fixtureCount: 1 });
+      expect(setup).not.toHaveProperty('rounds');
       expect(setup.poolSummary.activeRegistrations).toBe(2);
+
+      const schedule = `/api/tournaments/${tr.id}/schedule`;
+      const readFixture = async () => {
+        const result = await (await call('GET', schedule)).json() as { data: { id: string; startedAt: string | null; status: string }[] };
+        return result.data.find(({ id }) => id === delayed.id);
+      };
+      expect(await readFixture()).toMatchObject({ status: 'upcoming', startedAt: null });
+      expect((await call('PATCH', status, { status: 'live' })).status).toBe(204);
+      const live = await readFixture();
+      expect(live).toMatchObject({ status: 'live', startedAt: expect.any(String) });
+      expect((await call('PATCH', status, { status: 'live' })).status).toBe(204);
+      expect(await readFixture()).toMatchObject({ startedAt: live!.startedAt });
+      expect((await call('PATCH', status, { status: 'cancelled' })).status).toBe(204);
+      expect(await readFixture()).toMatchObject({ status: 'cancelled', startedAt: live!.startedAt });
     } finally {
       await pool.query('delete from tournament_fantasy_configs where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
       await pool.query('delete from fantasy_scoring_rules where rule_set_id in (select id from fantasy_rule_sets where tournament_id in (select id from tournaments where league_id=any($1::uuid[])))', [leagueIds]);
@@ -809,6 +802,16 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       await pool.query('delete from users where id=any($1::uuid[])', [[ownerId, scorerId]]);
     }
   }, 30000);
+
+  // Exercise the old participant/scoring internals until checkpoint 2 replaces them.
+  async function seedLegacyRound(tournamentId: string, number: number, deadline: string) {
+    const roundId = id();
+    await pool.query(
+      'insert into tournament_rounds (id, tournament_id, number, name, deadline) values ($1, $2, $3, $4, $5)',
+      [roundId, tournamentId, number, `Round ${number}`, deadline],
+    );
+    return { id: roundId };
+  }
 
   it('creates fantasy entries, validates squads/transfers, enforces idempotency, concurrency, carry-forward, and late entries', async () => {
     const jwt = new JwtService();
@@ -876,9 +879,9 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         roleLimits: { BAT: { min: 1, max: 1 }, BWL: { min: 1, max: 1 } },
         scoringRules: [{ statKey: 'runs', pointsPerUnit: '1.0000' }],
       });
-      const round1Res = await (await call('POST', `${fSetup}/rounds`, { number: 1, name: 'Round 1', deadline: '2031-06-01T09:00:00Z' })).json() as { id: string };
-      const round2Res = await (await call('POST', `${fSetup}/rounds`, { number: 2, name: 'Round 2', deadline: '2031-06-02T09:00:00Z' })).json() as { id: string };
-      await call('PATCH', `${fSetup}/fixtures/${fx1.id}/round`, { roundId: round1Res.id });
+      const round1Res = await seedLegacyRound(tr.id, 1, '2031-06-01T09:00:00Z');
+      const round2Res = await seedLegacyRound(tr.id, 2, '2031-06-02T09:00:00Z');
+      await pool.query('update matches set round_id = $1 where id = $2', [round1Res.id, fx1.id]);
       await call('PATCH', `${fSetup}/players`, {
         players: [
           { registrationId: rBat1, price: '9.50' },
@@ -887,7 +890,9 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
           { registrationId: rBwl2, price: '8.00' },
         ],
       });
+      expect((await call('PUT', `${tBase}/schedule/publish`)).status).toBe(200);
       expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
+      await pool.query('update tournament_fantasy_configs set fixture_based = false where tournament_id = $1', [tr.id]);
 
       // Overview & filtered player pool
       const overview = await (await call('GET', fPublic, undefined, tokenA)).json() as { hasEntry: boolean; editableRound: { id: string } };
@@ -1133,11 +1138,12 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
           { statKey: 'wickets', pointsPerUnit: '25.0000' },
         ],
       });
-      const r1 = await (await call('POST', `${fSetup}/rounds`, { number: 1, name: 'Round 1', deadline: '2032-07-01T09:00:00Z' })).json() as { id: string };
-      const r2 = await (await call('POST', `${fSetup}/rounds`, { number: 2, name: 'Round 2', deadline: '2032-07-02T09:00:00Z' })).json() as { id: string };
-      await call('PATCH', `${fSetup}/fixtures/${fx1.id}/round`, { roundId: r1.id });
-      await call('PATCH', `${fSetup}/fixtures/${fx2.id}/round`, { roundId: r2.id });
+      const r1 = await seedLegacyRound(tr.id, 1, '2032-07-01T09:00:00Z');
+      const r2 = await seedLegacyRound(tr.id, 2, '2032-07-02T09:00:00Z');
+      await pool.query('update matches set round_id = $1 where id = $2', [r1.id, fx1.id]);
+      await pool.query('update matches set round_id = $1 where id = $2', [r2.id, fx2.id]);
       expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
+      await pool.query('update tournament_fantasy_configs set fixture_based = false where tournament_id = $1', [tr.id]);
 
       // Manager A: rA1 (C, starting), rB1 (VC, starting), rA2 (bench -> 0 pts)
       expect((await call('PUT', `${fPublic}/entry/squad`, {
@@ -1344,9 +1350,10 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         roleLimits: {},
         scoringRules: [{ statKey: 'runs', pointsPerUnit: '1.0000' }],
       });
-      const round1Res = await (await call('POST', `${fSetup}/rounds`, { number: 1, name: 'Round 1', deadline: '2033-08-01T09:00:00Z' })).json() as { id: string };
-      await call('PATCH', `${fSetup}/fixtures/${fx1.id}/round`, { roundId: round1Res.id });
+      const round1Res = await seedLegacyRound(tr.id, 1, '2033-08-01T09:00:00Z');
+      await pool.query('update matches set round_id = $1 where id = $2', [round1Res.id, fx1.id]);
       expect((await call('POST', `${fSetup}/publish`)).status).toBe(201);
+      await pool.query('update tournament_fantasy_configs set fixture_based = false where tournament_id = $1', [tr.id]);
 
       // User A creates entry and Group 1 + Group 2 (auto-joined in both!)
       expect((await call('PUT', `${fPublic}/entry/squad`, {

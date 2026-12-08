@@ -39,6 +39,7 @@ export const matches = pgTable(
       .references(() => teams.id),
     venue: varchar("venue", { length: 50 }).notNull(),
     date: timestamp("date", { withTimezone: true }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
     status: matchStatusEnum("status").notNull().default("upcoming"),
   },
   (t) => [

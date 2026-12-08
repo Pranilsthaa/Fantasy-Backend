@@ -7,7 +7,6 @@ import {
   IsBoolean,
   IsIn,
   IsInt,
-  IsISO8601,
   IsObject,
   IsString,
   IsUUID,
@@ -33,7 +32,6 @@ export const supportedCricketRoles = [...player_role_enum.enumValues];
 const decimalPattern = /^(?:0|[1-9]\d{0,9})(?:\.\d{1,2})?$/;
 const signedDecimalPattern = /^-?(?:0|[1-9]\d{0,7})(?:\.\d{1,4})?$/;
 const multiplierPattern = /^(?:[1-9]\d{0,3})(?:\.\d{1,2})?$/;
-const isoWithTz = /T.*(?:Z|[+-]\d{2}:\d{2})$/;
 
 export class ScoringRuleInputDto {
   @ApiProperty({ type: String, enum: supportedMetricKeys, example: "runs" })
@@ -126,55 +124,6 @@ export class UpsertFantasyRulesDto {
   scoringRules!: ScoringRuleInputDto[];
 }
 
-export class CreateRoundDto {
-  @ApiProperty({ type: "integer", minimum: 1, maximum: 500, example: 1 })
-  @IsInt()
-  @Min(1)
-  @Max(500)
-  number!: number;
-
-  @ApiProperty({ type: String, minLength: 1, maxLength: 100, example: "Round 1" })
-  @Transform(trim)
-  @IsString()
-  @Length(1, 100)
-  name!: string;
-
-  @ApiProperty({
-    type: String,
-    format: "date-time",
-    description: "ISO timestamp with explicit timezone.",
-  })
-  @IsISO8601({ strict: true })
-  @Matches(isoWithTz)
-  deadline!: string;
-}
-
-export class EditRoundDto {
-  @ApiPropertyOptional({ type: String, minLength: 1, maxLength: 100 })
-  @ValidateIf((_o, value) => value !== undefined)
-  @Transform(trim)
-  @IsString()
-  @Length(1, 100)
-  name?: string;
-
-  @ApiPropertyOptional({
-    type: String,
-    format: "date-time",
-    description: "ISO timestamp with explicit timezone.",
-  })
-  @ValidateIf((_o, value) => value !== undefined)
-  @IsISO8601({ strict: true })
-  @Matches(isoWithTz)
-  deadline?: string;
-}
-
-export class AssignFixtureRoundDto {
-  @ApiProperty({ type: String, format: "uuid", nullable: true })
-  @ValidateIf((_o, value) => value !== null)
-  @IsUUID()
-  roundId!: string | null;
-}
-
 export class FantasyPlayerPricingItemDto {
   @ApiProperty({ type: String, format: "uuid" })
   @IsUUID()
@@ -228,15 +177,6 @@ export class FantasyRuleSetResponseDto {
   scoringRules!: FantasyScoringRuleResponseDto[];
 }
 
-export class FantasyRoundResponseDto {
-  @ApiProperty({ type: String, format: "uuid" }) id!: string;
-  @ApiProperty({ type: "integer" }) number!: number;
-  @ApiProperty({ type: String }) name!: string;
-  @ApiProperty({ type: String, format: "date-time" }) deadline!: Date;
-  @ApiProperty({ type: Boolean }) isLocked!: boolean;
-  @ApiProperty({ type: "integer" }) fixtureCount!: number;
-}
-
 export class FantasyMetricDto {
   @ApiProperty({ type: String }) key!: string;
   @ApiProperty({ type: String }) name!: string;
@@ -261,8 +201,6 @@ export class FantasySetupResponseDto {
   @ApiProperty({ type: () => [FantasyMetricDto] })
   supportedMetrics!: FantasyMetricDto[];
   @ApiProperty({ type: [String] }) supportedRoles!: string[];
-  @ApiProperty({ type: () => [FantasyRoundResponseDto] })
-  rounds!: FantasyRoundResponseDto[];
   @ApiProperty({ type: () => FantasyPoolSummaryDto })
   poolSummary!: FantasyPoolSummaryDto;
 }

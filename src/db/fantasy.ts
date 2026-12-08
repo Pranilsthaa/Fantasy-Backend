@@ -54,6 +54,7 @@ export const fantasyRuleSets = pgTable('fantasy_rule_sets', {
 export const tournamentFantasyConfigs = pgTable('tournament_fantasy_configs', {
   tournamentId: uuid('tournament_id').primaryKey().references(() => tournaments.id),
   publishedRuleSetId: uuid('published_rule_set_id'),
+  fixtureBased: boolean('fixture_based').notNull().default(true),
   isOpen: boolean('is_open').notNull().default(false),
   openedAt: timestamp('opened_at', { withTimezone: true }),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

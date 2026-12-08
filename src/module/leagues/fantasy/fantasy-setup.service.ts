@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { DatabaseService } from "../../../database/database.service";
 import {
   fantasyRuleSets,
@@ -17,15 +17,12 @@ import { matches } from "../../../db/matches";
 import { statDefinitions } from "../../../db/statistics";
 import {
   tournamentPlayers,
-  tournamentRounds,
   tournaments,
 } from "../../../db/tournaments";
 import { LeaguesService } from "../leagues.service";
 import { metricNames } from "../scoring/cricket";
 import {
   supportedCricketRoles,
-  type CreateRoundDto,
-  type EditRoundDto,
   type UpdateFantasyPlayersDto,
   type UpsertFantasyRulesDto,
 } from "./fantasy-setup.dto";
@@ -53,7 +50,7 @@ export class FantasySetupService {
   ) {}
 
   private async dbNow(tx: Transaction): Promise<Date> {
-    const result = await tx.execute(sql`select now() as now`);
+    const result = await tx.execute(sql`select clock_timestamp() as now`);
     const raw = (result.rows[0] as { now: Date | string }).now;
     return raw instanceof Date ? raw : new Date(raw);
   }
@@ -176,10 +173,6 @@ export class FantasySetupService {
   async getSetup(userId: string, leagueId: string, tournamentId: string) {
     await this.leagues.tournament(userId, leagueId, tournamentId);
 
-    const nowResult = await this.database.db.execute(sql`select now() as now`);
-    const rawNow = (nowResult.rows[0] as { now: Date | string }).now;
-    const now = rawNow instanceof Date ? rawNow : new Date(rawNow);
-
     const [config] = await this.database.db
       .select()
       .from(tournamentFantasyConfigs)
@@ -214,32 +207,6 @@ export class FantasySetupService {
           .where(eq(fantasyScoringRules.ruleSetId, ruleSet.id))
           .orderBy(asc(statDefinitions.key))
       : [];
-
-    const rounds = await this.database.db
-      .select({
-        id: tournamentRounds.id,
-        number: tournamentRounds.number,
-        name: tournamentRounds.name,
-        deadline: tournamentRounds.deadline,
-      })
-      .from(tournamentRounds)
-      .where(eq(tournamentRounds.tournamentId, tournamentId))
-      .orderBy(asc(tournamentRounds.number));
-
-    const fixtureCounts = await this.database.db
-      .select({
-        roundId: matches.roundId,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(matches)
-      .where(eq(matches.tournamentId, tournamentId))
-      .groupBy(matches.roundId);
-
-    const countByRound = new Map(
-      fixtureCounts
-        .filter((row): row is { roundId: string; count: number } => row.roundId !== null)
-        .map((row) => [row.roundId, row.count]),
-    );
 
     const [pool] = await this.database.db
       .select({
@@ -277,11 +244,6 @@ export class FantasySetupService {
         name,
       })),
       supportedRoles: supportedCricketRoles,
-      rounds: rounds.map((r) => ({
-        ...r,
-        isLocked: r.deadline.getTime() <= now.getTime(),
-        fixtureCount: countByRound.get(r.id) ?? 0,
-      })),
       poolSummary: pool ?? {
         totalRegistrations: 0,
         activeRegistrations: 0,
@@ -412,242 +374,6 @@ export class FantasySetupService {
     });
   }
 
-  private async validateRoundDeadlineOrder(
-    tx: Transaction,
-    tournamentId: string,
-    roundNumber: number,
-    deadline: Date,
-    excludeRoundId?: string,
-  ) {
-    const allRounds = await tx
-      .select({
-        id: tournamentRounds.id,
-        number: tournamentRounds.number,
-        deadline: tournamentRounds.deadline,
-      })
-      .from(tournamentRounds)
-      .where(eq(tournamentRounds.tournamentId, tournamentId))
-      .orderBy(asc(tournamentRounds.number));
-
-    for (const r of allRounds) {
-      if (r.id === excludeRoundId) continue;
-      if (r.number < roundNumber && deadline.getTime() <= r.deadline.getTime()) {
-        throw new BadRequestException(
-          `Round ${roundNumber} deadline must be after Round ${r.number} deadline`,
-        );
-      }
-      if (r.number > roundNumber && deadline.getTime() >= r.deadline.getTime()) {
-        throw new BadRequestException(
-          `Round ${roundNumber} deadline must be before Round ${r.number} deadline`,
-        );
-      }
-    }
-  }
-
-  async createRound(
-    userId: string,
-    leagueId: string,
-    tournamentId: string,
-    input: CreateRoundDto,
-  ) {
-    const deadline = new Date(input.deadline);
-    return this.write(userId, leagueId, tournamentId, async (tx, _t, now) => {
-      if (deadline.getTime() <= now.getTime()) {
-        throw new BadRequestException("Round deadline must be in the future");
-      }
-      await this.validateRoundDeadlineOrder(
-        tx,
-        tournamentId,
-        input.number,
-        deadline,
-      );
-      const [created] = await tx
-        .insert(tournamentRounds)
-        .values({
-          tournamentId,
-          number: input.number,
-          name: input.name,
-          deadline,
-        })
-        .returning({ id: tournamentRounds.id });
-      return created!;
-    });
-  }
-
-  async editRound(
-    userId: string,
-    leagueId: string,
-    tournamentId: string,
-    roundId: string,
-    input: EditRoundDto,
-  ) {
-    if (!Object.keys(input).length) {
-      throw new BadRequestException("At least one field is required");
-    }
-    return this.write(userId, leagueId, tournamentId, async (tx, _t, now) => {
-      const [round] = await tx
-        .select()
-        .from(tournamentRounds)
-        .where(
-          and(
-            eq(tournamentRounds.id, roundId),
-            eq(tournamentRounds.tournamentId, tournamentId),
-          ),
-        )
-        .for("update");
-      if (!round) throw new NotFoundException("Round not found");
-      if (round.deadline.getTime() <= now.getTime()) {
-        throw new ConflictException(
-          "Locked rounds cannot be edited after their deadline",
-        );
-      }
-
-      const nextDeadline =
-        input.deadline !== undefined ? new Date(input.deadline) : round.deadline;
-
-      if (input.deadline !== undefined) {
-        if (nextDeadline.getTime() <= now.getTime()) {
-          throw new BadRequestException("Round deadline must be in the future");
-        }
-        await this.validateRoundDeadlineOrder(
-          tx,
-          tournamentId,
-          round.number,
-          nextDeadline,
-          round.id,
-        );
-        const assignedFixtures = await tx
-          .select({ date: matches.date })
-          .from(matches)
-          .where(
-            and(
-              eq(matches.tournamentId, tournamentId),
-              eq(matches.roundId, round.id),
-            ),
-          );
-        for (const fixture of assignedFixtures) {
-          if (nextDeadline.getTime() > fixture.date.getTime()) {
-            throw new ConflictException(
-              "Round deadline cannot be after an assigned fixture start time",
-            );
-          }
-        }
-      }
-
-      await tx
-        .update(tournamentRounds)
-        .set({
-          name: input.name ?? round.name,
-          deadline: nextDeadline,
-        })
-        .where(eq(tournamentRounds.id, round.id));
-    });
-  }
-
-  async deleteRound(
-    userId: string,
-    leagueId: string,
-    tournamentId: string,
-    roundId: string,
-  ) {
-    return this.write(userId, leagueId, tournamentId, async (tx, _t, now) => {
-      const [round] = await tx
-        .select()
-        .from(tournamentRounds)
-        .where(
-          and(
-            eq(tournamentRounds.id, roundId),
-            eq(tournamentRounds.tournamentId, tournamentId),
-          ),
-        )
-        .for("update");
-      if (!round) throw new NotFoundException("Round not found");
-      if (round.deadline.getTime() <= now.getTime()) {
-        throw new ConflictException("Locked rounds cannot be deleted");
-      }
-      const [assigned] = await tx
-        .select({ id: matches.id })
-        .from(matches)
-        .where(
-          and(
-            eq(matches.tournamentId, tournamentId),
-            eq(matches.roundId, round.id),
-          ),
-        )
-        .limit(1);
-      if (assigned) {
-        throw new ConflictException(
-          "Unassign all fixtures before deleting this round",
-        );
-      }
-      await tx.delete(tournamentRounds).where(eq(tournamentRounds.id, round.id));
-    });
-  }
-
-  async assignFixtureRound(
-    userId: string,
-    leagueId: string,
-    tournamentId: string,
-    fixtureId: string,
-    roundId: string | null,
-  ) {
-    return this.write(userId, leagueId, tournamentId, async (tx, _t, now) => {
-      const [fixture] = await tx
-        .select()
-        .from(matches)
-        .where(
-          and(eq(matches.id, fixtureId), eq(matches.tournamentId, tournamentId)),
-        )
-        .for("update");
-      if (!fixture) throw new NotFoundException("Fixture not found");
-      if (fixture.status !== "upcoming") {
-        throw new ConflictException(
-          "Only upcoming fixtures can have their round assignment changed",
-        );
-      }
-
-      if (fixture.roundId) {
-        const [currentRound] = await tx
-          .select()
-          .from(tournamentRounds)
-          .where(eq(tournamentRounds.id, fixture.roundId));
-        if (currentRound && currentRound.deadline.getTime() <= now.getTime()) {
-          throw new ConflictException(
-            "Fixture round assignment is frozen after the round deadline",
-          );
-        }
-      }
-
-      if (roundId !== null) {
-        const [targetRound] = await tx
-          .select()
-          .from(tournamentRounds)
-          .where(
-            and(
-              eq(tournamentRounds.id, roundId),
-              eq(tournamentRounds.tournamentId, tournamentId),
-            ),
-          );
-        if (!targetRound) throw new NotFoundException("Round not found");
-        if (targetRound.deadline.getTime() <= now.getTime()) {
-          throw new ConflictException(
-            "Cannot assign fixtures to a locked round",
-          );
-        }
-        if (targetRound.deadline.getTime() > fixture.date.getTime()) {
-          throw new ConflictException(
-            "Round deadline must be at or before the fixture start time",
-          );
-        }
-      }
-
-      await tx
-        .update(matches)
-        .set({ roundId })
-        .where(eq(matches.id, fixture.id));
-    });
-  }
-
   async updatePlayers(
     userId: string,
     leagueId: string,
@@ -712,7 +438,7 @@ export class FantasySetupService {
   }
 
   async publish(userId: string, leagueId: string, tournamentId: string) {
-    return this.write(userId, leagueId, tournamentId, async (tx, _t, now) => {
+    return this.write(userId, leagueId, tournamentId, async (tx, tournament, now) => {
       const [config] = await tx
         .select()
         .from(tournamentFantasyConfigs)
@@ -749,51 +475,19 @@ export class FantasySetupService {
         );
       }
 
-      const rounds = await tx
-        .select()
-        .from(tournamentRounds)
-        .where(eq(tournamentRounds.tournamentId, tournamentId))
-        .orderBy(asc(tournamentRounds.number));
-      if (!rounds.length) {
-        throw new ConflictException(
-          "Create at least one tournament round before opening fantasy entries",
-        );
+      if (!tournament.schedulePublishedAt) {
+        throw new ConflictException("Publish the schedule before opening fixture-based fantasy");
       }
-      for (let i = 1; i < rounds.length; i++) {
-        if (rounds[i]!.deadline.getTime() <= rounds[i - 1]!.deadline.getTime()) {
-          throw new ConflictException(
-            "Tournament round deadlines must be strictly increasing",
-          );
-        }
-      }
-      if (!rounds.some((r) => r.deadline.getTime() > now.getTime())) {
-        throw new ConflictException(
-          "At least one round must have an upcoming deadline before opening entries",
-        );
-      }
-
-      const roundMap = new Map(rounds.map((r) => [r.id, r]));
-      const assignedFixtures = await tx
-        .select({
-          id: matches.id,
-          roundId: matches.roundId,
-          date: matches.date,
-        })
-        .from(matches)
-        .where(eq(matches.tournamentId, tournamentId));
-      const fantasyFixtures = assignedFixtures.filter((f) => f.roundId !== null);
-      if (!fantasyFixtures.length) {
-        throw new ConflictException(
-          "Assign at least one fixture to a round before opening fantasy entries",
-        );
-      }
-      for (const fixture of fantasyFixtures) {
-        const round = roundMap.get(fixture.roundId!);
-        if (round && round.deadline.getTime() > fixture.date.getTime()) {
-          throw new ConflictException(
-            `Round ${round.number} deadline must be at or before all assigned fixture start times`,
-          );
-        }
+      const upcoming = await tx.query.matches.findFirst({
+        columns: { id: true },
+        where: and(
+          eq(matches.tournamentId, tournamentId),
+          eq(matches.status, "upcoming"),
+          isNull(matches.startedAt),
+        ),
+      });
+      if (!upcoming) {
+        throw new ConflictException("Add an upcoming fixture before opening fantasy");
       }
 
       const activePool = await tx

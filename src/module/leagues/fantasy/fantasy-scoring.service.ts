@@ -151,10 +151,10 @@ export class FantasyScoringService {
     if (!params.roundId) return null;
 
     const [config] = await tx
-      .select({ publishedRuleSetId: tournamentFantasyConfigs.publishedRuleSetId })
+      .select({ publishedRuleSetId: tournamentFantasyConfigs.publishedRuleSetId, fixtureBased: tournamentFantasyConfigs.fixtureBased })
       .from(tournamentFantasyConfigs)
       .where(eq(tournamentFantasyConfigs.tournamentId, params.tournamentId));
-    if (!config?.publishedRuleSetId) return null;
+    if (!config?.publishedRuleSetId || config.fixtureBased) return null;
 
     const [inserted] = await tx
       .insert(scoringRuns)

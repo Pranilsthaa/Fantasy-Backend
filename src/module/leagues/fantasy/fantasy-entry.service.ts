@@ -75,6 +75,7 @@ export class FantasyEntryService {
         timezone: tournaments.timezone,
         tournamentStatus: tournaments.status,
         isOpen: tournamentFantasyConfigs.isOpen,
+        fixtureBased: tournamentFantasyConfigs.fixtureBased,
         openedAt: tournamentFantasyConfigs.openedAt,
         publishedRuleSetId: tournamentFantasyConfigs.publishedRuleSetId,
       })
@@ -85,7 +86,7 @@ export class FantasyEntryService {
       )
       .where(eq(tournaments.id, tournamentId));
 
-    if (!row || !row.isOpen || !row.publishedRuleSetId) {
+    if (!row || !row.isOpen || row.fixtureBased || !row.publishedRuleSetId) {
       throw new NotFoundException("Fantasy is not open for this tournament");
     }
 

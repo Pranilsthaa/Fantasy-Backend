@@ -1,5 +1,7 @@
 # Fantasy system design
 
+> This document describes the original round-based design. Organizer setup now uses the published schedule. Staff marking a fixture live sets its fantasy cutoff, regardless of its scheduled start. The redesign's checkpoint 2 covers squad saves, transfers, and points.
+
 Status: proposed for review.
 
 ## Product model

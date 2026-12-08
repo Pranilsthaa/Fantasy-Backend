@@ -97,6 +97,8 @@ export class FixtureDto {
     enum: ["upcoming", "locked", "live", "completed", "cancelled"],
   })
   status!: string;
+  @ApiProperty({ type: String, format: "date-time", nullable: true })
+  startedAt!: Date | null;
   @ApiProperty({ type: Boolean }) hasScorecard!: boolean;
   @ApiProperty({ type: () => FixtureTeamDto }) team1!: FixtureTeamDto;
   @ApiProperty({ type: () => FixtureTeamDto }) team2!: FixtureTeamDto;

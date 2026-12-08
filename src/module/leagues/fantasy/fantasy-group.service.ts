@@ -46,10 +46,10 @@ export class FantasyGroupService {
 
   private async ensureFantasyOpen(q: Queryable, tournamentId: string) {
     const [config] = await q
-      .select({ isOpen: tournamentFantasyConfigs.isOpen })
+      .select({ isOpen: tournamentFantasyConfigs.isOpen, fixtureBased: tournamentFantasyConfigs.fixtureBased })
       .from(tournamentFantasyConfigs)
       .where(eq(tournamentFantasyConfigs.tournamentId, tournamentId));
-    if (!config?.isOpen) {
+    if (!config?.isOpen || config.fixtureBased) {
       throw new NotFoundException("Fantasy is not open for this tournament");
     }
   }

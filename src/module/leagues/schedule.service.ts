@@ -6,12 +6,12 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, asc, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { DatabaseService } from "../../database/database.service";
 import { cricketScoring } from "../../db/cricket-scoring";
 import { matches } from "../../db/matches";
 import { matchPlayers } from "../../db/statistics";
-import { leagues, tournamentRounds, tournaments, tournamentTeams } from "../../db/tournaments";
+import { leagues, tournaments, tournamentTeams } from "../../db/tournaments";
 import { LeaguesService } from "./leagues.service";
 import type {
   CreateFixtureDto,
@@ -136,6 +136,7 @@ export class ScheduleService {
         matchNumber: true,
         venue: true,
         roundId: true,
+        startedAt: true,
         status: true,
       },
       with: { team1: { columns }, team2: { columns } },
@@ -261,17 +262,6 @@ export class ScheduleService {
       await this.checkTeams(tx, tournamentId, team1Id, team2Id);
       const nextDate =
         input.date === undefined ? undefined : new Date(input.date);
-      if (fixture.roundId && nextDate) {
-        const [round] = await tx
-          .select({ deadline: tournamentRounds.deadline })
-          .from(tournamentRounds)
-          .where(eq(tournamentRounds.id, fixture.roundId));
-        if (round && nextDate.getTime() < round.deadline.getTime()) {
-          throw new ConflictException(
-            "Fixture date cannot be earlier than its assigned round deadline",
-          );
-        }
-      }
       await tx
         .update(matches)
         .set({
@@ -359,7 +349,11 @@ export class ScheduleService {
         }
         await tx
           .update(matches)
-          .set({ status })
+          .set({
+            status,
+            // Record the first live transition after acquiring the tournament lock.
+            startedAt: status === "live" ? sql`clock_timestamp()` : undefined,
+          })
           .where(eq(matches.id, fixtureId));
       },
     );
