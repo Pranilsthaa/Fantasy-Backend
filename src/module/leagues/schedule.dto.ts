@@ -87,6 +87,7 @@ export class FixtureTeamDto {
 }
 
 export class FixtureDto {
+  @ApiProperty({ type: String, format: "uuid", nullable: true }) roundId!: string | null;
   @ApiProperty({ type: String, format: "uuid" }) id!: string;
   @ApiProperty({ type: Number }) matchNumber!: number;
   @ApiProperty({ type: String }) venue!: string;
@@ -112,9 +113,7 @@ export class ScheduleDto {
   @ApiProperty({ type: () => FixtureDto, isArray: true }) data!: FixtureDto[];
 }
 
-export class StaffFixtureDto extends FixtureDto {
-  @ApiProperty({ type: String, format: "uuid", nullable: true }) roundId!: string | null;
-}
+export class StaffFixtureDto extends FixtureDto {}
 
 export class StaffScheduleDto extends ScheduleDto {
   @ApiProperty({ type: () => StaffFixtureDto, isArray: true }) declare data: StaffFixtureDto[];
