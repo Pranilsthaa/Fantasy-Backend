@@ -736,7 +736,11 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(roster.data).toHaveLength(3);
 
       const delayed = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 1, team1Id: t1.id, team2Id: t2.id, venue: 'Main', date: '2020-01-01T10:00:00Z' })).json() as { id: string };
+      const tied = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 3, team1Id: t1.id, team2Id: t2.id, venue: 'Main', date: '2020-01-01T10:00:00Z' })).json() as { id: string };
+      const later = await (await call('POST', `${tBase}/schedule/fixtures`, { matchNumber: 2, team1Id: t1.id, team2Id: t2.id, venue: 'Main', date: '2020-01-02T10:00:00Z' })).json() as { id: string };
       const status = `${tBase}/schedule/fixtures/${delayed.id}/status`;
+      const navigation = `/api/tournaments/${tr.id}/fantasy/matches/navigation`;
+      expect((await call('GET', navigation)).status).toBe(404);
 
       // Scorer can read setup, cannot write
       expect((await call('GET', fBase, undefined, scorerToken)).status).toBe(200);
@@ -783,6 +787,30 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(pubBody.isOpen).toBe(true);
       const pub2 = await (await call('POST', `${fBase}/publish`)).json() as { publishedRuleSetId: string };
       expect(pub2.publishedRuleSetId).toBe(pubBody.publishedRuleSetId);
+
+      const defaultNavigation = await call('GET', navigation);
+      expect(defaultNavigation.status).toBe(200);
+      expect(await defaultNavigation.json()).toMatchObject({
+        current: {
+          id: delayed.id, matchNumber: 1, status: 'upcoming', date: '2020-01-01T10:00:00.000Z',
+          team1: { id: t1.id, name: 'Alpha XI', code: 'ALP' },
+          team2: { id: t2.id, name: 'Beta XI', code: 'BET' },
+        },
+        previous: null,
+        next: { id: tied.id, matchNumber: 3 },
+      });
+      const middleNavigation = await call('GET', `${navigation}?matchId=${tied.id}`);
+      expect(middleNavigation.status).toBe(200);
+      expect(await middleNavigation.json()).toMatchObject({
+        current: { id: tied.id }, previous: { id: delayed.id }, next: { id: later.id, matchNumber: 2 },
+      });
+      const lastNavigation = await call('GET', `${navigation}?matchId=${later.id}`);
+      expect(lastNavigation.status).toBe(200);
+      expect(await lastNavigation.json()).toMatchObject({
+        current: { id: later.id }, previous: { id: tied.id }, next: null,
+      });
+      expect((await call('GET', `${navigation}?matchId=${legacyMatch}`)).status).toBe(404);
+      expect((await call('GET', `${navigation}?matchId=invalid`)).status).toBe(400);
 
       // Freeze checks: rules and prices frozen after launch; isActive still allowed
       expect((await call('PUT', `${fBase}/rules`, { name: 'Changed', squadSize: 2, startingSize: 2, transferLimit: 5, captainMultiplier: '2.00', scoringRules: [{ statKey: 'runs', pointsPerUnit: '1' }] })).status).toBe(409);
@@ -1284,6 +1312,17 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
 
       // Abandoned second fixture -> 0.0000 points
       await call('PATCH', `${tBase}/schedule/fixtures/${fx2.id}/status`, { status: 'live' });
+      const navigation = `${fPublic}/matches/navigation`;
+      const scoredNavigation = await call('GET', navigation, undefined, tokenA);
+      expect(scoredNavigation.status).toBe(200);
+      expect(await scoredNavigation.json()).toMatchObject({
+        current: { id: fx1.id }, previous: null, next: { id: fx2.id, status: 'live' },
+      });
+      const lateNavigation = await call('GET', navigation);
+      expect(lateNavigation.status).toBe(200);
+      expect(await lateNavigation.json()).toMatchObject({
+        current: { id: fx2.id }, previous: { id: fx1.id }, next: null,
+      });
       const sc2 = `${tBase}/schedule/fixtures/${fx2.id}/scorecard`;
       const setL2 = await (await call('PUT', `${sc2}/lineups`, { overs: 1, team1: [rA1, rA2], team2: [rB1, rB2] })).json() as { version: number };
       expect((await call('POST', `${sc2}/publish`, { version: setL2.version, outcome: 'no_result' })).status).toBe(200);

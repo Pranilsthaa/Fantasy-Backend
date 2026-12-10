@@ -5,17 +5,19 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { DatabaseService } from "../../../database/database.service";
 import {
   fantasyEntries,
+  fantasyEntryMatchPoints,
   fantasyRuleSets,
   fantasyScoringRules,
   fantasySquadPicks,
   fantasySquads,
   fantasyTransferRequests,
   fantasyTransfers,
+  scoringRuns,
   tournamentFantasyConfigs,
 } from "../../../db/fantasy";
 import { matches } from "../../../db/matches";
@@ -29,6 +31,7 @@ import {
 import { PAGE_SIZE } from "../pagination";
 import type {
   FantasyEntrySquadResponseDto,
+  FantasyMatchNavigationDto,
   FantasyPoolQueryDto,
   SaveSquadDto,
   SquadPickResponseDto,
@@ -37,6 +40,15 @@ import type {
 type Db = DatabaseService["db"];
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Queryable = Db | Transaction;
+
+const navigationTeamColumns = { id: true, name: true, code: true } as const;
+const navigationFixture = {
+  columns: { id: true, matchNumber: true, date: true, status: true },
+  with: {
+    team1: { columns: navigationTeamColumns },
+    team2: { columns: navigationTeamColumns },
+  },
+} as const;
 
 function parseCents(value: string): bigint {
   const [whole = "0", frac = ""] = value.split(".");
@@ -157,6 +169,69 @@ export class FantasyEntryService {
       .orderBy(asc(matches.date), asc(matches.matchNumber))
       .limit(1);
     return fixture ?? null;
+  }
+
+  private async latestScoredMatchId(q: Queryable, userId: string, tournamentId: string) {
+    const [latest] = await q
+      .select({ id: matches.id })
+      .from(fantasyEntries)
+      .innerJoin(
+        fantasyEntryMatchPoints,
+        and(
+          eq(fantasyEntryMatchPoints.entryId, fantasyEntries.id),
+          eq(fantasyEntryMatchPoints.tournamentId, tournamentId),
+        ),
+      )
+      .innerJoin(
+        scoringRuns,
+        and(eq(scoringRuns.id, fantasyEntryMatchPoints.runId), eq(scoringRuns.isCurrent, true)),
+      )
+      .innerJoin(matches, eq(matches.id, scoringRuns.matchId))
+      .where(and(eq(fantasyEntries.userId, userId), eq(fantasyEntries.tournamentId, tournamentId)))
+      .orderBy(desc(matches.date), desc(matches.matchNumber))
+      .limit(1);
+    return latest?.id;
+  }
+
+  async getMatchNavigation(
+    userId: string,
+    tournamentId: string,
+    matchId?: string,
+  ): Promise<FantasyMatchNavigationDto> {
+    return this.database.db.transaction(async (tx) => {
+      const { config } = await this.loadOpenTournament(tx, tournamentId);
+      const scope = eq(matches.tournamentId, tournamentId);
+      const firstFixture = (filter?: SQL, reverse = false) => {
+        const order = reverse ? desc : asc;
+        return tx.query.matches.findFirst({
+          ...navigationFixture,
+          where: and(scope, filter),
+          orderBy: [order(matches.date), order(matches.matchNumber)],
+        });
+      };
+
+      const anchorId = matchId ?? await this.latestScoredMatchId(tx, userId, tournamentId);
+      const closed = config.tournamentStatus === "completed" || config.tournamentStatus === "archived";
+      const current = anchorId
+        ? await firstFixture(eq(matches.id, anchorId))
+        : (await firstFixture(eq(matches.status, "live"))) ??
+          (await firstFixture(eq(matches.status, "completed"), true)) ??
+          (closed ? undefined : await firstFixture(and(eq(matches.status, "upcoming"), isNull(matches.startedAt)))) ??
+          (await firstFixture());
+      if (!current) {
+        if (matchId) throw new NotFoundException("Fixture not found");
+        return { current: null, previous: null, next: null };
+      }
+
+      // Compare stored timestamps so fixtures inside the same millisecond still sort correctly.
+      const cursor = tx.select({ date: matches.date, matchNumber: matches.matchNumber })
+        .from(matches)
+        .where(eq(matches.id, current.id));
+      const position = sql`(${matches.date}, ${matches.matchNumber})`;
+      const previous = await firstFixture(sql`${position} < (${cursor})`, true);
+      const next = await firstFixture(sql`${position} > (${cursor})`);
+      return { current, previous: previous ?? null, next: next ?? null };
+    }, { isolationLevel: "repeatable read", accessMode: "read only" });
   }
 
   private async response(

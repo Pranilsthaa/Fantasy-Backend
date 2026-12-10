@@ -24,6 +24,7 @@ import { leagueInput, PageDto } from "../leagues.dto";
 import {
   FantasyEntryQueryDto,
   FantasyEntrySquadResponseDto,
+  FantasyMatchNavigationDto,
   FantasyPoolPageDto,
   FantasyPoolQueryDto,
   FantasyTournamentOverviewDto,
@@ -59,6 +60,25 @@ export class FantasyEntryController {
     @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
   ) {
     return this.entries.getOverview(user.id, tournamentId);
+  }
+
+  @Get("matches/navigation")
+  @ApiOperation({
+    summary: "Read the selected fantasy match and its schedule neighbors",
+  })
+  @ApiQuery({
+    name: "matchId",
+    required: false,
+    schema: uuid,
+    description: "Defaults to the latest fixture with points for the user's entry when available.",
+  })
+  @ApiResponse({ status: 200, type: FantasyMatchNavigationDto })
+  getMatchNavigation(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
+    @Query(leagueInput(FantasyEntryQueryDto)) query: FantasyEntryQueryDto,
+  ) {
+    return this.entries.getMatchNavigation(user.id, tournamentId, query.matchId);
   }
 
   @Get("players")

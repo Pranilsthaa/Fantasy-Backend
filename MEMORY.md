@@ -378,3 +378,23 @@ Derived from [Fantasy system design](docs/fantasy-system-design.md).
 
 - Checkpoint 2: migration `0012_fixture_fantasy_squads` carries forward each existing entry's latest squad and preserves recorded points and transfers. New saves write immutable versions with PostgreSQL acceptance timestamps. The participant API exposes `editableFixture` and uses `matchId` to target the editor and read a fixture lineup. New scoring runs use the last squad accepted strictly before the fixture went live. Transfers still use the tournament allowance, and corrections reuse the original fixture cutoff. Existing round jobs retain their original scoring scope. Mobile participant wiring is checkpoint 3. Migrations `0011` and `0012` are pending on hosted Neon.
 - Checkpoint 2 verification: backend typecheck and build passed. All 74 tests (626 assertions) passed on disposable PostgreSQL, including migration carry-forward, a save racing a live transition, a transfer during a live match, and scorecard corrections.
+
+### Fantasy match navigation
+
+- Signed-in clients can read `GET /api/tournaments/:tournamentId/fantasy/matches/navigation`
+  with an optional `matchId` UUID. The response contains nullable `current`,
+  `previous`, and `next` fixtures. Each fixture has its ID, match number,
+  scheduled timestamp, status, and both teams' IDs, names, and codes.
+- PostgreSQL orders the window by scheduled timestamp and then match number.
+  Without `matchId`, the endpoint prefers the signed-in entry's latest fixture
+  with a current points calculation. It falls back to the first live fixture,
+  latest completed fixture, next editable fixture, then the first scheduled
+  fixture. Missing neighbors are `null`. An open tournament with no fixtures
+  returns three nulls. A valid match ID outside the selected tournament returns
+  HTTP 404.
+- The Points screen can use this window for its arrows and continue reading
+  `GET .../fantasy/entry?matchId=...` for the lineup and
+  `GET .../fantasy/entry/points` for scores.
+- The endpoint uses the existing schema. Typecheck, build, and all 74 tests
+  passed against disposable local PostgreSQL, including schedule ordering,
+  both navigation boundaries, and the entry-specific default.

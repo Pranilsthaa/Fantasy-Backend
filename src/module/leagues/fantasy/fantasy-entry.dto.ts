@@ -15,6 +15,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from "class-validator";
+import { matchStatusEnum } from "../../../db/matches";
 import { PageDto } from "../leagues.dto";
 import { supportedCricketRoles } from "./fantasy-setup.dto";
 
@@ -187,6 +188,22 @@ export class FantasyPoolTeamDto {
   @ApiProperty({ type: String, format: "uuid" }) id!: string;
   @ApiProperty({ type: String }) name!: string;
   @ApiProperty({ type: String }) code!: string;
+}
+
+export class FantasyNavigationFixtureDto extends FantasyOverviewFixtureDto {
+  @ApiProperty({ enum: matchStatusEnum.enumValues })
+  status!: (typeof matchStatusEnum.enumValues)[number];
+  @ApiProperty({ type: () => FantasyPoolTeamDto }) team1!: FantasyPoolTeamDto;
+  @ApiProperty({ type: () => FantasyPoolTeamDto }) team2!: FantasyPoolTeamDto;
+}
+
+export class FantasyMatchNavigationDto {
+  @ApiProperty({ type: () => FantasyNavigationFixtureDto, nullable: true })
+  current!: FantasyNavigationFixtureDto | null;
+  @ApiProperty({ type: () => FantasyNavigationFixtureDto, nullable: true })
+  previous!: FantasyNavigationFixtureDto | null;
+  @ApiProperty({ type: () => FantasyNavigationFixtureDto, nullable: true })
+  next!: FantasyNavigationFixtureDto | null;
 }
 
 export class FantasyTournamentOverviewDto {
