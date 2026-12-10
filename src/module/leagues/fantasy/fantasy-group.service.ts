@@ -21,6 +21,7 @@ import { PAGE_SIZE } from "../pagination";
 import type {
   CreateFantasyGroupDto,
   CreateFantasyInvitationDto,
+  FantasyGroupSummaryDto,
   FantasyStandingRowDto,
 } from "./fantasy-group.dto";
 
@@ -30,6 +31,14 @@ type Queryable = Db | Transaction;
 
 function hashToken(raw: string): string {
   return createHash("sha256").update(raw).digest("hex");
+}
+
+function currentScoringRuns(tournamentId: string) {
+  return sql`
+    select id, match_id, completed_at
+    from scoring_runs
+    where tournament_id = ${tournamentId} and is_current = true and status = 'completed'
+  `;
 }
 
 @Injectable()
@@ -102,6 +111,7 @@ export class FantasyGroupService {
           and(
             eq(fantasyEntries.tournamentId, tournamentId),
             eq(fantasyEntries.userId, userId),
+            eq(fantasyEntries.isActive, true),
           ),
         );
 
@@ -123,6 +133,7 @@ export class FantasyGroupService {
         isOwner: true,
         isMember: joined,
         memberCount: joined ? 1 : 0,
+        myRank: joined ? 1 : null,
         createdAt: group!.createdAt,
       };
     });
@@ -132,36 +143,61 @@ export class FantasyGroupService {
     await this.ensureFantasyOpen(this.database.db, tournamentId);
     const offset = (page - 1) * PAGE_SIZE;
 
-    const rows = await this.database.db.execute(sql`
-      select
-        fl.id,
-        fl.tournament_id as "tournamentId",
-        fl.name,
-        (fl.owner_id = ${userId}) as "isOwner",
-        (coalesce(my_mem.is_active, false) or (fl.owner_id = ${userId} and coalesce(fe.is_active, false))) as "isMember",
-        (coalesce(counts.member_count, 0) + case
-          when owner_entry.id is not null and owner_membership.id is null then 1 else 0
-        end)::int as "memberCount",
-        fl.created_at as "createdAt"
-      from fantasy_leagues fl
-      left join fantasy_entries fe
-        on fe.tournament_id = fl.tournament_id and fe.user_id = ${userId}
-      left join fantasy_group_memberships my_mem
-        on my_mem.fantasy_league_id = fl.id and my_mem.entry_id = fe.id and my_mem.is_active = true
-      left join fantasy_entries owner_entry
-        on owner_entry.tournament_id = fl.tournament_id and owner_entry.user_id = fl.owner_id and owner_entry.is_active
-      left join fantasy_group_memberships owner_membership
-        on owner_membership.fantasy_league_id = fl.id and owner_membership.entry_id = owner_entry.id and owner_membership.is_active
-      left join (
-        select fantasy_league_id, count(*)::int as member_count
-        from fantasy_group_memberships
-        where is_active = true
-        group by fantasy_league_id
-      ) counts on counts.fantasy_league_id = fl.id
-      where fl.tournament_id = ${tournamentId}
-        and (fl.owner_id = ${userId} or my_mem.id is not null)
-      order by fl.created_at desc, fl.id asc
-      limit ${PAGE_SIZE} offset ${offset}
+    const rows = await this.database.db.execute<Pick<FantasyGroupSummaryDto, keyof FantasyGroupSummaryDto>>(sql`
+      with my_groups as (
+        select fl.id, fl.tournament_id, fl.name, fl.owner_id, fl.created_at, fe.id as my_entry_id
+        from fantasy_leagues fl
+        left join fantasy_entries fe
+          on fe.tournament_id = fl.tournament_id and fe.user_id = ${userId} and fe.is_active
+        where fl.tournament_id = ${tournamentId}
+          and (fl.owner_id = ${userId} or exists (
+            select 1 from fantasy_group_memberships gm
+            where gm.fantasy_league_id = fl.id and gm.entry_id = fe.id and gm.is_active
+          ))
+        order by fl.created_at desc, fl.id
+        limit ${PAGE_SIZE} offset ${offset}
+      ),
+      group_entries as (
+        select g.id as group_id, fe.id as entry_id
+        from my_groups g
+        join fantasy_group_memberships gm on gm.fantasy_league_id = g.id and gm.is_active
+        join fantasy_entries fe on fe.id = gm.entry_id and fe.is_active
+        union
+        select g.id, fe.id
+        from my_groups g
+        join fantasy_entries fe on fe.tournament_id = g.tournament_id and fe.user_id = g.owner_id and fe.is_active
+      ),
+      current_runs as (${currentScoringRuns(tournamentId)}),
+      entry_totals as (
+        select femp.entry_id, sum(femp.points) as points
+        from fantasy_entry_match_points femp
+        join current_runs cr on cr.id = femp.run_id
+        where femp.tournament_id = ${tournamentId}
+          and femp.entry_id in (select entry_id from group_entries)
+        group by femp.entry_id
+      ),
+      ranked as (
+        select ge.group_id, ge.entry_id,
+          rank() over (partition by ge.group_id order by coalesce(et.points, 0) desc)::int as rank
+        from group_entries ge
+        left join entry_totals et on et.entry_id = ge.entry_id
+      ),
+      summaries as (
+        select r.group_id, count(*)::int as member_count,
+          max(r.rank) filter (where r.entry_id = g.my_entry_id) as my_rank
+        from ranked r
+        join my_groups g on g.id = r.group_id
+        group by r.group_id
+      )
+      select g.id, g.tournament_id as "tournamentId", g.name,
+        (g.owner_id = ${userId}) as "isOwner",
+        (s.my_rank is not null) as "isMember",
+        coalesce(s.member_count, 0) as "memberCount",
+        s.my_rank as "myRank",
+        g.created_at as "createdAt"
+      from my_groups g
+      left join summaries s on s.group_id = g.id
+      order by g.created_at desc, g.id
     `);
 
     return { data: rows.rows, page, pageSize: PAGE_SIZE };
@@ -405,8 +441,11 @@ export class FantasyGroupService {
     group: { id: string; name: string; ownerId: string } | null,
   ) {
     const offset = (page - 1) * PAGE_SIZE;
-    const groupJoin = group
-      ? sql`inner join fantasy_group_memberships fgm on fgm.entry_id = fe.id and fgm.fantasy_league_id = ${group.id} and fgm.is_active = true`
+    const groupFilter = group
+      ? sql`and (fe.user_id = ${group.ownerId} or exists (
+          select 1 from fantasy_group_memberships gm
+          where gm.entry_id = fe.id and gm.fantasy_league_id = ${group.id} and gm.is_active
+        ))`
       : sql``;
 
     // One statement keeps the rankings and pending status on the same snapshot.
@@ -415,17 +454,24 @@ export class FantasyGroupService {
     } = await this.database.db.execute<{
       data: FantasyStandingRowDto[];
       myStanding: FantasyStandingRowDto | null;
+      latestMatchNumber: number | null;
+      scoredAt: Date | null;
       pointsPending: boolean;
     }>(sql`
-      with cur_pts as (
-        select
-          femp.entry_id,
-          sum(femp.points)::numeric(16,4) as pts
+      with current_runs as (${currentScoringRuns(tournamentId)}),
+      latest_match as (
+        select cr.id as run_id, m.match_number
+        from current_runs cr
+        join matches m on m.id = cr.match_id
+        order by m.date desc, m.match_number desc
+        limit 1
+      ),
+      cur_pts as (
+        select femp.entry_id,
+          sum(femp.points) as pts,
+          max(femp.points) filter (where femp.run_id = (select run_id from latest_match)) as latest_points
         from fantasy_entry_match_points femp
-        join scoring_runs sr
-          on sr.id = femp.run_id
-          and sr.is_current = true
-          and sr.status = 'completed'
+        join current_runs cr on cr.id = femp.run_id
         where femp.tournament_id = ${tournamentId}
         group by femp.entry_id
       ),
@@ -435,13 +481,14 @@ export class FantasyGroupService {
           fe.name as entry_name,
           fe.user_id,
           u.username,
-          coalesce(cur_pts.pts, 0::numeric(16,4))::numeric(16,4) as total_points
+          coalesce(cur_pts.pts, 0::numeric(16,4)) as total_points,
+          cur_pts.latest_points
         from fantasy_entries fe
         join users u on u.id = fe.user_id
-        ${groupJoin}
         left join cur_pts on cur_pts.entry_id = fe.id
         where fe.tournament_id = ${tournamentId}
           and fe.is_active = true
+          ${groupFilter}
       ),
       ranked as (
         select
@@ -450,7 +497,11 @@ export class FantasyGroupService {
           entry_name as "entryName",
           user_id as "userId",
           username,
-          total_points::text as "totalPoints"
+          total_points::text as "totalPoints",
+          latest_points::text as "latestMatchPoints",
+          case when (select count(*) from current_runs) > 1
+            then rank() over (order by total_points - coalesce(latest_points, 0) desc)::int
+          end as "previousRank"
         from entry_totals
       ),
       page_rows as (
@@ -469,6 +520,8 @@ export class FantasyGroupService {
           from ranked r
           where r."userId" = ${userId}
         ) as "myStanding",
+        (select match_number from latest_match) as "latestMatchNumber",
+        (select max(completed_at) from current_runs) as "scoredAt",
         exists (
           select 1
           from scoring_runs
@@ -481,6 +534,7 @@ export class FantasyGroupService {
       tournamentId,
       groupId: group?.id ?? null,
       groupName: group?.name ?? null,
+      isOwner: group?.ownerId === userId,
       ...standings!,
       page,
       pageSize: PAGE_SIZE,

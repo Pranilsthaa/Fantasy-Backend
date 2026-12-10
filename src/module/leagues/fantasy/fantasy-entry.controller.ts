@@ -20,7 +20,7 @@ import {
 import { CurrentUser } from "../../../auth/auth.decorators";
 import type { AuthenticatedUser } from "../../../auth/auth.types";
 import { ApiErrorDto } from "../../../documentation/response.dto";
-import { leagueInput, PageDto } from "../leagues.dto";
+import { leagueInput } from "../leagues.dto";
 import {
   FantasyEntryQueryDto,
   FantasyEntrySquadResponseDto,
@@ -28,7 +28,6 @@ import {
   FantasyPoolPageDto,
   FantasyPoolQueryDto,
   FantasyTournamentOverviewDto,
-  FantasyTransferPageDto,
   SaveSquadDto,
 } from "./fantasy-entry.dto";
 import { FantasyEntryService } from "./fantasy-entry.service";
@@ -123,24 +122,6 @@ export class FantasyEntryController {
     @Body(leagueInput(SaveSquadDto)) body: SaveSquadDto,
   ) {
     return this.entries.saveSquad(user.id, tournamentId, body);
-  }
-
-  @Get("entry/transfers")
-  @ApiOperation({
-    summary: "List paginated tournament-wide transfer history for the user's entry",
-  })
-  @ApiQuery({ name: "page", required: false, type: String })
-  @ApiResponse({ status: 200, type: FantasyTransferPageDto })
-  listTransfers(
-    @CurrentUser() user: AuthenticatedUser,
-    @Param("tournamentId", ParseUUIDPipe) tournamentId: string,
-    @Query(leagueInput(PageDto)) query: PageDto,
-  ) {
-    return this.entries.listTransfers(
-      user.id,
-      tournamentId,
-      Number(query.page ?? 1),
-    );
   }
 
   @Get("entry/points")

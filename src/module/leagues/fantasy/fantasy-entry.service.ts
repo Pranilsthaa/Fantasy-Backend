@@ -6,7 +6,6 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { and, asc, desc, eq, ilike, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import { DatabaseService } from "../../../database/database.service";
 import {
   fantasyEntries,
@@ -747,51 +746,5 @@ export class FantasyEntryService {
       }
       throw error;
     }
-  }
-
-  async listTransfers(userId: string, tournamentId: string, page: number) {
-    await this.loadOpenTournament(this.database.db, tournamentId);
-    const [entry] = await this.database.db
-      .select({ id: fantasyEntries.id })
-      .from(fantasyEntries)
-      .where(
-        and(
-          eq(fantasyEntries.tournamentId, tournamentId),
-          eq(fantasyEntries.userId, userId),
-        ),
-      );
-    if (!entry) throw new NotFoundException("Fantasy entry not found");
-
-    const outReg = alias(tournamentPlayers, "out_reg");
-    const inReg = alias(tournamentPlayers, "in_reg");
-    const outPlayer = alias(players, "out_player");
-    const inPlayer = alias(players, "in_player");
-
-    const data = await this.database.db
-      .select({
-        id: fantasyTransfers.id,
-        matchId: fantasyTransfers.matchId,
-        matchNumber: matches.matchNumber,
-        outgoingPlayerId: fantasyTransfers.outgoingPlayerId,
-        outgoingPlayerName: outPlayer.name,
-        incomingPlayerId: fantasyTransfers.incomingPlayerId,
-        incomingPlayerName: inPlayer.name,
-        salePrice: fantasyTransfers.salePrice,
-        purchasePrice: fantasyTransfers.purchasePrice,
-        requestId: fantasyTransfers.requestId,
-        createdAt: fantasyTransfers.createdAt,
-      })
-      .from(fantasyTransfers)
-      .leftJoin(matches, eq(matches.id, fantasyTransfers.matchId))
-      .innerJoin(outReg, eq(outReg.id, fantasyTransfers.outgoingPlayerId))
-      .innerJoin(outPlayer, eq(outPlayer.id, outReg.playerId))
-      .innerJoin(inReg, eq(inReg.id, fantasyTransfers.incomingPlayerId))
-      .innerJoin(inPlayer, eq(inPlayer.id, inReg.playerId))
-      .where(eq(fantasyTransfers.entryId, entry.id))
-      .orderBy(desc(fantasyTransfers.createdAt), desc(fantasyTransfers.id))
-      .limit(PAGE_SIZE)
-      .offset((page - 1) * PAGE_SIZE);
-
-    return { data, page, pageSize: PAGE_SIZE };
   }
 }

@@ -224,24 +224,3 @@ export class FantasyTournamentOverviewDto {
   @ApiProperty({ type: "object", additionalProperties: true })
   ruleSet!: Record<string, unknown>;
 }
-
-export class FantasyTransferItemDto {
-  @ApiProperty({ type: String, format: "uuid" }) id!: string;
-  @ApiProperty({ type: String, format: "uuid", nullable: true }) matchId!: string | null;
-  @ApiProperty({ type: "integer", nullable: true }) matchNumber!: number | null;
-  @ApiProperty({ type: String, format: "uuid" }) outgoingPlayerId!: string;
-  @ApiProperty({ type: String }) outgoingPlayerName!: string;
-  @ApiProperty({ type: String, format: "uuid" }) incomingPlayerId!: string;
-  @ApiProperty({ type: String }) incomingPlayerName!: string;
-  @ApiProperty({ type: String, nullable: true }) salePrice!: string | null;
-  @ApiProperty({ type: String, nullable: true }) purchasePrice!: string | null;
-  @ApiProperty({ type: String, format: "uuid" }) requestId!: string;
-  @ApiProperty({ type: String, format: "date-time" }) createdAt!: Date;
-}
-
-export class FantasyTransferPageDto {
-  @ApiProperty({ type: () => [FantasyTransferItemDto] })
-  data!: FantasyTransferItemDto[];
-  @ApiProperty({ type: "integer" }) page!: number;
-  @ApiProperty({ type: "integer" }) pageSize!: number;
-}

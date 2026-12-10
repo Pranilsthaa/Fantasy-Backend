@@ -1047,10 +1047,13 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(retryRes.status).toBe(200);
       expect(await retryRes.json()).toMatchObject({ version: 3, transfersUsed: 1, transfersRemaining: 0 });
 
-      // Transfer history shows exactly 1 transfer
-      const transfers = await (await call('GET', `${fPublic}/entry/transfers`, undefined, tokenA)).json() as { data: { requestId: string }[] };
-      expect(transfers.data).toHaveLength(1);
-      expect(transfers.data[0]!.requestId).toBe(winnerReqId);
+      // The transfer ledger remains authoritative after retiring the history route.
+      const transfers = await pool.query<{ request_id: string }>(
+        'select request_id from fantasy_transfers where tournament_id = $1',
+        [tr.id],
+      );
+      expect(transfers.rows).toEqual([{ request_id: winnerReqId }]);
+      expect((await call('GET', `${fPublic}/entry/transfers`, undefined, tokenA)).status).toBe(404);
 
       // Rescheduling the next fixture changes which editor is valid without locking a lineup.
       expect((await call('PATCH', `${tBase}/schedule/fixtures/${fx1.id}`, { date: '2031-06-03T10:00:00Z' })).status).toBe(204);
@@ -1332,6 +1335,13 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(finalA.totalPoints).toBe('91.0000');
       expect(finalA.matches).toHaveLength(2);
       expect(finalA.matches.find((m) => m.matchId === fx2.id)?.points).toBe('0.0000');
+      const finalStandings = await (await call('GET', `${fPublic}/standings`, undefined, tokenA)).json();
+      expect(finalStandings).toMatchObject({
+        latestMatchNumber: 2,
+        scoredAt: expect.any(String),
+        myStanding: { rank: 1, previousRank: 1, totalPoints: '91.0000', latestMatchPoints: '0.0000' },
+      });
+
 
       const latePoints = await (await call('GET', `${fPublic}/entry/points`)).json();
       expect(latePoints).toMatchObject({
@@ -1571,7 +1581,9 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const beforeDrain = await readStandings();
       expect(beforeDrain).toMatchObject({
         pointsPending: true,
-        myStanding: { totalPoints: '0.0000' },
+        latestMatchNumber: null,
+        scoredAt: null,
+        myStanding: { totalPoints: '0.0000', latestMatchPoints: null, previousRank: null },
       });
       const [duringDrain, drain] = await Promise.all([
         readStandings(),
@@ -1587,7 +1599,9 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(tStandings.data.map((r) => r.rank)).toEqual([1, 1, 3]);
       expect(tStandings).toMatchObject({
         pointsPending: false,
-        myStanding: { rank: 1, totalPoints: '12.0000' },
+        latestMatchNumber: 1,
+        scoredAt: expect.any(String),
+        myStanding: { rank: 1, totalPoints: '12.0000', latestMatchPoints: '12.0000', previousRank: null },
       });
       expect(await readStandings(`${standingsPath}?page=2`)).toMatchObject({
         data: [],
@@ -1598,17 +1612,23 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const g1Standings = await (await call('GET', `${fPublic}/groups/${g1.id}/standings`, undefined, tokenB)).json() as { data: { rank: number; userId: string; totalPoints: string }[]; myStanding: { rank: number; totalPoints: string } };
       expect(g1Standings.data.map((r) => r.rank)).toEqual([1, 1, 3]);
       expect(g1Standings.myStanding).toMatchObject({ rank: 1, totalPoints: '12.0000' });
+      expect(g1Standings).toMatchObject({ isOwner: false, latestMatchNumber: 1, scoredAt: expect.any(String) });
+
 
       // User A appears with identical 12.0000 points in Group 2 as well
+      await pool.query('delete from fantasy_group_memberships where fantasy_league_id = $1', [g2.id]);
       const g2Standings = await (await call('GET', `${fPublic}/groups/${g2.id}/standings`, undefined, tokenA)).json() as { data: { rank: number; userId: string; totalPoints: string }[] };
+      expect(g2Standings).toMatchObject({ isOwner: true, myStanding: { rank: 1 } });
       expect(g2Standings.data).toHaveLength(1);
       expect(g2Standings.data[0]).toMatchObject({ rank: 1, userId: userA, totalPoints: '12.0000' });
 
-      // User A's group list returns both groups with accurate member counts
-      const myGroups = await (await call('GET', `${fPublic}/groups`, undefined, tokenA)).json() as { data: { id: string; memberCount: number }[] };
+      // Rank in the list uses the same member set and tie rules as the detailed standings.
+      const myGroups = await (await call('GET', `${fPublic}/groups`, undefined, tokenA)).json() as { data: { id: string; memberCount: number; myRank: number | null }[] };
       expect(myGroups.data).toHaveLength(2);
-      expect(myGroups.data.find((g) => g.id === g1.id)?.memberCount).toBe(3);
-      expect(myGroups.data.find((g) => g.id === g2.id)?.memberCount).toBe(1);
+      expect(myGroups.data.find((g) => g.id === g1.id)).toMatchObject({ memberCount: 3, myRank: 1 });
+      expect(myGroups.data.find((g) => g.id === g2.id)).toMatchObject({ memberCount: 1, myRank: 1 });
+      const thirdPlaceGroups = await (await call('GET', `${fPublic}/groups`, undefined, tokenC)).json();
+      expect(thirdPlaceGroups).toMatchObject({ data: [{ id: g1.id, memberCount: 3, myRank: 3 }] });
     } finally {
       await pool.query('delete from fantasy_group_memberships where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))', [leagueIds]);
       await pool.query('delete from fantasy_invitations where fantasy_league_id in (select id from fantasy_leagues where tournament_id in (select id from tournaments where league_id=any($1::uuid[])))', [leagueIds]);

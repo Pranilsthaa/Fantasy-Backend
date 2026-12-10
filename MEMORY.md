@@ -398,3 +398,15 @@ Derived from [Fantasy system design](docs/fantasy-system-design.md).
 - The endpoint uses the existing schema. Typecheck, build, and all 74 tests
   passed against disposable local PostgreSQL, including schedule ordering,
   both navigation boundaries, and the entry-specific default.
+
+### Fantasy league list and standings
+
+- The private league list includes `myRank` and the existing member count.
+  Both use the same active entries and tie rules as the detailed standings.
+- Both standings responses include the latest scored match number, the latest
+  completed calculation timestamp, and each entry's points from that match.
+  `previousRank` uses the current roster and subtracts the latest match's
+  points. It is null until two matches have been scored.
+- Private standings return `isOwner` for invite management. The unused
+  `GET .../fantasy/entry/transfers` route was removed. Squad saves still
+  record transfers and enforce the allowance from that ledger.

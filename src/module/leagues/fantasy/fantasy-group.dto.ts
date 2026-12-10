@@ -87,6 +87,7 @@ export class FantasyGroupSummaryDto {
   @ApiProperty({ type: Boolean }) isOwner!: boolean;
   @ApiProperty({ type: Boolean }) isMember!: boolean;
   @ApiProperty({ type: "integer" }) memberCount!: number;
+  @ApiProperty({ type: "integer", nullable: true }) myRank!: number | null;
   @ApiProperty({ type: String, format: "date-time" }) createdAt!: Date;
 }
 
@@ -123,6 +124,13 @@ export class FantasyStandingRowDto {
   @ApiProperty({ type: String, format: "uuid" }) userId!: string;
   @ApiProperty({ type: String }) username!: string;
   @ApiProperty({ type: String }) totalPoints!: string;
+  @ApiProperty({ type: String, nullable: true }) latestMatchPoints!: string | null;
+  @ApiProperty({
+    type: "integer",
+    nullable: true,
+    description: "Rank in the current league with the latest match's points excluded. Null before a second match is scored.",
+  })
+  previousRank!: number | null;
 }
 
 export class FantasyStandingsPageDto {
@@ -132,6 +140,8 @@ export class FantasyStandingsPageDto {
   @ApiProperty({ type: String, nullable: true }) groupName!: string | null;
   @ApiProperty({ type: Boolean }) isOwner!: boolean;
   @ApiProperty({ type: Boolean }) pointsPending!: boolean;
+  @ApiProperty({ type: "integer", nullable: true }) latestMatchNumber!: number | null;
+  @ApiProperty({ type: String, format: "date-time", nullable: true }) scoredAt!: Date | null;
   @ApiProperty({ type: () => FantasyStandingRowDto, nullable: true })
   myStanding!: FantasyStandingRowDto | null;
   @ApiProperty({ type: () => [FantasyStandingRowDto] })
