@@ -325,14 +325,29 @@ export function scorecard(
   return { innings, players: [...stats.values()] };
 }
 
-export function completedResult(innings: Innings[]) {
+export function completedResult(innings: Innings[], players: LineupPlayer[]) {
   const [first, chase] = innings;
   if (!first?.closed || !chase?.closed) return null;
-  if (first.runs === chase.runs)
-    return { outcome: "tie" as const, winnerTeamId: null };
+  if (first.runs === chase.runs) {
+    return { outcome: "tie" as const, winnerTeamId: null, marginRuns: null, marginWickets: null };
+  }
+  if (first.runs > chase.runs) {
+    return {
+      outcome: "team_win" as const,
+      winnerTeamId: first.battingTeamId,
+      marginRuns: first.runs - chase.runs,
+      marginWickets: null,
+    };
+  }
+  const batters = players.filter((player) => player.teamId === chase.battingTeamId).length;
+  const wicketsRemaining = batters - 1 - chase.wickets;
+  if (wicketsRemaining <= 0) {
+    throw new CricketInputError("Correct the final delivery before publishing. The chase reached its target and lost its last wicket.");
+  }
   return {
     outcome: "team_win" as const,
-    winnerTeamId:
-      first.runs > chase.runs ? first.battingTeamId : chase.battingTeamId,
+    winnerTeamId: chase.battingTeamId,
+    marginRuns: null,
+    marginWickets: wicketsRemaining,
   };
 }

@@ -423,6 +423,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       });
       expect(directory.data.some((item) => item.id === next.id)).toBe(false);
       expect((await fetch(`${publicSchedule}?status=invalid`)).status).toBe(400);
+      expect((await fetch(`${publicSchedule}?order=invalid`)).status).toBe(400);
       expect(await report('results')).toMatchObject({ data: [] });
       expect(await report('standings')).toMatchObject({ data: [
         { rank: 1, team: { id: b.id }, played: 0, points: 0, netRunRate: null },
@@ -490,6 +491,10 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         team2: { id: b.id, name: 'Away XI', code: 'AWAY' },
         official: null, innings: [{ runs: 3, extras: 2, legalBalls: 1, strikerId: partner, bowlerId: bowler, freeHit: true }],
       });
+      const scoredSchedule = async () => (await (await fetch(publicSchedule)).json() as ScheduleDto)
+        .data.find(({ id }) => id === scoredFixture.id);
+      expect(await scoredSchedule()).toMatchObject({ status: 'live', hasScorecard: true, officialResult: null });
+      expect((await call('POST', `${staffCard}/publish`, { version })).status).toBe(409);
       await play('deliveries', { batRuns: 0 });
       await play('deliveries', { batRuns: 0, dismissal: 'caught', dismissedPlayerId: partner, fielderIds: [keeper] });
       await play('innings', { teamId: b.id, strikerId: keeper, nonStrikerId: bowler });
@@ -497,8 +502,18 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       await play('deliveries', { batRuns: 4, boundary: 4 });
       expect((await call('POST', `${staffCard}/publish`, { version }, scorerToken)).status).toBe(403);
       const result = await play('publish', {});
-      expect(result).toMatchObject({ revision: 1, winnerTeamId: b.id });
-      expect(await (await fetch(publicCard)).json()).toMatchObject({ status: 'completed', official: { revision: 1 }, innings: [{ runs: 3 }, { runs: 4, closed: true }] });
+      expect(result).toMatchObject({ revision: 1, winnerTeamId: b.id, marginRuns: null, marginWickets: 1 });
+      expect(await (await fetch(publicCard)).json()).toMatchObject({ status: 'completed', official: { revision: 1, marginWickets: 1 }, innings: [{ runs: 3 }, { runs: 4, closed: true }] });
+      expect(await scoredSchedule()).toMatchObject({
+        status: 'completed',
+        officialResult: {
+          outcome: 'team_win', winnerTeamId: b.id, marginRuns: null, marginWickets: 1,
+          innings: [
+            { number: 1, battingTeamId: a.id, runs: 3, wickets: 1, legalBalls: 3 },
+            { number: 2, battingTeamId: b.id, runs: 4, wickets: 0, legalBalls: 1 },
+          ],
+        },
+      });
       expect(await report('standings')).toMatchObject({ data: [
         { rank: 1, team: { id: b.id }, points: 2, netRunRate: 21, netRunRateMatches: 1 },
         { rank: 2, team: { id: a.id }, points: 0, netRunRate: -21, netRunRateMatches: 1 },
@@ -506,10 +521,12 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       await play('correction', {});
       await play('undo', {});
       expect(await (await fetch(publicCard)).json()).toMatchObject({ official: { revision: 1 }, innings: [{ runs: 3 }, { runs: 4 }] });
+      expect((await scoredSchedule())?.officialResult?.innings.map(({ runs }) => runs)).toEqual([3, 4]);
       expect(await (await call('GET', staffCard)).json()).toMatchObject({ correcting: true, innings: [{ runs: 3 }, { runs: 0 }] });
       expect(await report('results')).toMatchObject({ data: [{ fixtureId: scoredFixture.id, revision: 1, innings: [{ runs: 3 }, { runs: 4 }] }] });
       await play('deliveries', { batRuns: 6, boundary: 6 });
       expect(await play('publish', {})).toMatchObject({ revision: 2, winnerTeamId: b.id });
+      expect((await scoredSchedule())?.officialResult?.innings.map(({ runs }) => runs)).toEqual([3, 6]);
       const revisions = await pool.query('select revision, status, cricket_card from match_stat_revisions where match_id=$1 order by revision', [scoredFixture.id]);
       expect(revisions.rows.map((row) => [row.revision, row.status, row.cricket_card.innings[1].runs])).toEqual([
         [1, 'superseded', 4], [2, 'published', 6],
@@ -589,6 +606,13 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
         expect.objectContaining({ matchNumber: 20, status: 'locked' }),
       ]) });
       expect(await schedule('status=completed')).toMatchObject({ data: [{ id: scoredFixture.id }] });
+      const ascPages = [...firstPage.data, ...(await schedule('order=asc&page=2')).data];
+      const descPages = [...(await schedule('order=desc&page=1')).data, ...(await schedule('order=desc&page=2')).data];
+      expect(ascPages.map(({ matchNumber }) => matchNumber)).toEqual([1, 3, 4, 5, ...Array.from({ length: 17 }, (_, i) => i + 20)]);
+      expect(descPages.map(({ id }) => id)).toEqual(ascPages.map(({ id }) => id).reverse());
+      expect(ascPages.find(({ id }) => id === returnFixture.id)?.officialResult).toMatchObject({
+        outcome: 'team_win', winnerTeamId: a.id, marginRuns: null, marginWickets: null,
+      });
     } finally {
       for (const table of ['player_match_stats', 'cricket_innings', 'match_results', 'match_stat_revisions']) {
         await pool.query(`delete from ${table} where tournament_id in (select id from tournaments where league_id=any($1::uuid[]))`, [leagueIds]);
@@ -1265,6 +1289,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const pubFx1 = await call('POST', `${sc1}/publish`, { version: bulk1.version });
       if (pubFx1.status !== 200) throw new Error(`pubFx1 failed ${pubFx1.status}: ${await pubFx1.text()}`);
       expect(pubFx1.status).toBe(200);
+      expect(await pubFx1.json()).toMatchObject({ winnerTeamId: t1.id, marginRuns: 6, marginWickets: null });
 
       // Before drain: scoring run is pending and participant sees pointsPending = true
       const prePointsA = await (await call('GET', `${fPublic}/entry/points`, undefined, tokenA)).json() as { totalPoints: string; pointsPending: boolean };
@@ -1329,6 +1354,16 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       const sc2 = `${tBase}/schedule/fixtures/${fx2.id}/scorecard`;
       const setL2 = await (await call('PUT', `${sc2}/lineups`, { overs: 1, team1: [rA1, rA2], team2: [rB1, rB2] })).json() as { version: number };
       expect((await call('POST', `${sc2}/publish`, { version: setL2.version, outcome: 'no_result' })).status).toBe(200);
+      const abandonedSchedule = await (await fetch(`${origin}/api/tournaments/${tr.id}/schedule?order=desc`)).json();
+      expect(abandonedSchedule).toMatchObject({
+        data: [
+          {
+            id: fx2.id, status: 'cancelled', hasScorecard: true,
+            officialResult: { outcome: 'no_result', winnerTeamId: null, marginRuns: null, marginWickets: null, innings: [] },
+          },
+          { id: fx1.id, status: 'completed' },
+        ],
+      });
       expect((await (await call('POST', `${fSetup}/scoring-runs/drain`)).json() as { completed: number }).completed).toBe(1);
 
       const finalA = await (await call('GET', `${fPublic}/entry/points`, undefined, tokenA)).json() as { totalPoints: string; matches: { matchId: string; points: string }[] };

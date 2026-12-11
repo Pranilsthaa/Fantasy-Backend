@@ -49,7 +49,19 @@ describe('Limited-overs scoring', () => {
       { kind: 'innings', teamId: 'away', strikerId: 'x', nonStrikerId: 'y' },
       { kind: 'bowler', playerId: 'a' }, ...Array(6).fill(dot),
     ], 1);
-    expect(completedResult(card.innings)).toEqual({ outcome: 'tie', winnerTeamId: null });
+    expect(completedResult(card.innings, card.players)).toEqual({
+      outcome: 'tie', winnerTeamId: null, marginRuns: null, marginWickets: null,
+    });
     expect(card.players.find((player) => player.id === 'x')).toMatchObject({ balls_bowled: 6, maidens: 1 });
+  });
+
+  it('rejects an apparent chase win if the same delivery also takes the last wicket', () => {
+    const card = score([
+      ...opening, ...Array(6).fill(dot),
+      { kind: 'innings', teamId: 'away', strikerId: 'x', nonStrikerId: 'y' },
+      { kind: 'bowler', playerId: 'a' },
+      { kind: 'ball', batRuns: 1, dismissal: 'run_out', dismissedPlayerId: 'y' },
+    ], 1);
+    expect(() => completedResult(card.innings, card.players)).toThrow('Correct the final delivery');
   });
 });

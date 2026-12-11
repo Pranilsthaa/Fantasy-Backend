@@ -58,11 +58,17 @@ export class FixtureStatusDto {
 
 export const scheduleFilters = ["all", "upcoming", "live", "completed"] as const;
 export type ScheduleFilter = (typeof scheduleFilters)[number];
+export const scheduleOrders = ["asc", "desc"] as const;
+export type ScheduleOrder = (typeof scheduleOrders)[number];
 
 export class PublicScheduleQueryDto extends PageDto {
   @ValidateIf((_object, value) => value !== undefined)
   @IsIn(scheduleFilters)
   status?: ScheduleFilter;
+
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsIn(scheduleOrders)
+  order?: ScheduleOrder;
 }
 
 class PublicTournamentDto {
@@ -86,6 +92,26 @@ export class FixtureTeamDto {
   @ApiProperty({ type: String, nullable: true }) logo!: string | null;
 }
 
+export class FixtureResultDto {
+  @ApiProperty({ type: String, enum: ["team_win", "tie", "no_result", "draw"] })
+  outcome!: string;
+  @ApiProperty({ type: String, format: "uuid", nullable: true }) winnerTeamId!: string | null;
+  @ApiProperty({ type: "integer", nullable: true }) marginRuns!: number | null;
+  @ApiProperty({ type: "integer", nullable: true }) marginWickets!: number | null;
+}
+
+class FixtureInningsDto {
+  @ApiProperty({ type: "integer" }) number!: number;
+  @ApiProperty({ type: String, format: "uuid" }) battingTeamId!: string;
+  @ApiProperty({ type: "integer" }) runs!: number;
+  @ApiProperty({ type: "integer" }) wickets!: number;
+  @ApiProperty({ type: "integer" }) legalBalls!: number;
+}
+
+export class OfficialFixtureResultDto extends FixtureResultDto {
+  @ApiProperty({ type: () => FixtureInningsDto, isArray: true }) innings!: FixtureInningsDto[];
+}
+
 export class FixtureDto {
   @ApiProperty({ type: String, format: "uuid", nullable: true }) roundId!: string | null;
   @ApiProperty({ type: String, format: "uuid" }) id!: string;
@@ -100,6 +126,8 @@ export class FixtureDto {
   @ApiProperty({ type: String, format: "date-time", nullable: true })
   startedAt!: Date | null;
   @ApiProperty({ type: Boolean }) hasScorecard!: boolean;
+  @ApiProperty({ type: () => OfficialFixtureResultDto, nullable: true })
+  officialResult!: OfficialFixtureResultDto | null;
   @ApiProperty({ type: () => FixtureTeamDto }) team1!: FixtureTeamDto;
   @ApiProperty({ type: () => FixtureTeamDto }) team2!: FixtureTeamDto;
 }

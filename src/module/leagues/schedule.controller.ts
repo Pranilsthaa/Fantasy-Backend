@@ -4,7 +4,7 @@ import { CurrentUser, Public } from '../../auth/auth.decorators';
 import type { AuthenticatedUser } from '../../auth/auth.types';
 import { ApiErrorDto } from '../../documentation/response.dto';
 import { leagueInput, PageDto } from './leagues.dto';
-import { CreateFixtureDto, EditFixtureDto, FixtureStatusDto, PublishedScheduleDto, PublicScheduleQueryDto, PublicTournamentPageDto, scheduleFilters, ScheduleDto, StaffScheduleDto } from './schedule.dto';
+import { CreateFixtureDto, EditFixtureDto, FixtureStatusDto, PublishedScheduleDto, PublicScheduleQueryDto, PublicTournamentPageDto, scheduleFilters, scheduleOrders, ScheduleDto, StaffScheduleDto } from './schedule.dto';
 import { ScheduleService } from './schedule.service';
 
 const uuid = { type: 'string', format: 'uuid' } as const;
@@ -124,6 +124,7 @@ export class PublicScheduleController {
   @Public()
   @Get(':tournamentId/schedule')
   @ApiQuery({ name: 'status', required: false, enum: [...scheduleFilters], description: 'Defaults to all. Upcoming includes locked fixtures.' })
+  @ApiQuery({ name: 'order', required: false, enum: [...scheduleOrders], description: 'Defaults to asc. Sorts fixtures by scheduled date and match number before pagination.' })
   @ApiOperation({ summary: 'Browse a published tournament schedule' })
   @ApiParam({ name: 'tournamentId', schema: uuid })
   @ApiQuery({ name: 'page', required: false, type: String })
@@ -133,6 +134,6 @@ export class PublicScheduleController {
     @Param('tournamentId', ParseUUIDPipe) tournamentId: string,
     @Query(leagueInput(PublicScheduleQueryDto)) query: PublicScheduleQueryDto,
   ) {
-    return this.schedules.publicList(tournamentId, Number(query.page ?? 1), query.status);
+    return this.schedules.publicList(tournamentId, Number(query.page ?? 1), query.status, query.order);
   }
 }

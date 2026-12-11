@@ -89,9 +89,17 @@ export const matchResults = pgTable('match_results', {
   tournamentId: uuid('tournament_id').notNull(),
   outcome: matchOutcome('outcome').notNull(),
   winnerTeamId: uuid('winner_team_id'),
+  marginRuns: integer('margin_runs'),
+  marginWickets: integer('margin_wickets'),
   summary: varchar('summary', { length: 300 }),
 }, (t) => [
   foreignKey({ name: 'match_results_scope_1_fk', columns: [t.revisionId, t.matchId, t.tournamentId], foreignColumns: [matchStatRevisions.id, matchStatRevisions.matchId, matchStatRevisions.tournamentId] }),
   foreignKey({ name: 'match_results_scope_2_fk', columns: [t.tournamentId, t.winnerTeamId], foreignColumns: [tournamentTeams.tournamentId, tournamentTeams.teamId] }),
   check('match_results_winner', sql`(${t.outcome} = 'team_win') = (${t.winnerTeamId} IS NOT NULL)`),
+  check('match_results_margin', sql`
+    (${t.marginRuns} IS NULL OR ${t.marginRuns} > 0)
+    AND (${t.marginWickets} IS NULL OR ${t.marginWickets} BETWEEN 1 AND 10)
+    AND num_nonnulls(${t.marginRuns}, ${t.marginWickets}) <= 1
+    AND (${t.outcome} = 'team_win' OR num_nonnulls(${t.marginRuns}, ${t.marginWickets}) = 0)
+  `),
 ]);

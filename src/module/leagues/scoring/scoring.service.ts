@@ -179,6 +179,8 @@ export class ScoringService {
         publishedAt: matchStatRevisions.publishedAt,
         outcome: matchResults.outcome,
         winnerTeamId: matchResults.winnerTeamId,
+        marginRuns: matchResults.marginRuns,
+        marginWickets: matchResults.marginWickets,
         cricketCard: matchStatRevisions.cricketCard,
       })
       .from(matchStatRevisions)
@@ -225,6 +227,8 @@ export class ScoringService {
           publishedAt: published.publishedAt,
           outcome: published.outcome,
           winnerTeamId: published.winnerTeamId,
+          marginRuns: published.marginRuns,
+          marginWickets: published.marginWickets,
         };
         // Once a scorecard is published, spectators see that snapshot until a correction is published.
         // Staff see the current scoring state, including edits in progress.
@@ -494,9 +498,15 @@ export class ScoringService {
           );
         }
         const card = await this.card(tx, fixture, state);
-        const result = abandoned
-          ? { outcome: "no_result" as const, winnerTeamId: null }
-          : completedResult(card.innings);
+        let result;
+        try {
+          result = abandoned
+            ? { outcome: "no_result" as const, winnerTeamId: null, marginRuns: null, marginWickets: null }
+            : completedResult(card.innings, card.players);
+        } catch (error) {
+          if (error instanceof CricketInputError) throw new ConflictException(error.message);
+          throw error;
+        }
         if (!result)
           throw new ConflictException(
             "Complete both innings before publishing a result",

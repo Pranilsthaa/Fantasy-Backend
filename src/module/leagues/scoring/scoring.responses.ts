@@ -2,17 +2,12 @@ import {
   ApiProperty,
   type SchemaObject,
 } from "@nestjs/swagger";
-import { FixtureTeamDto } from "../schedule.dto";
+import { FixtureResultDto, FixtureTeamDto } from "../schedule.dto";
 import { dismissals, extras, metricNames } from "./cricket";
 
-class PublishedResultResponse {
+class PublishedResultResponse extends FixtureResultDto {
   @ApiProperty({ type: Number }) revision!: number;
   @ApiProperty({ type: String, format: "date-time" }) publishedAt!: string;
-  @ApiProperty({ type: String, enum: ["team_win", "tie", "no_result", "draw"] })
-  outcome!: string;
-  @ApiProperty({ type: String, format: "uuid", nullable: true }) winnerTeamId!:
-    | string
-    | null;
 }
 
 const id = { type: "string", format: "uuid" } as const;

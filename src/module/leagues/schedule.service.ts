@@ -10,14 +10,16 @@ import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { DatabaseService } from "../../database/database.service";
 import { cricketScoring } from "../../db/cricket-scoring";
 import { matches } from "../../db/matches";
-import { matchPlayers } from "../../db/statistics";
+import { cricketInnings, matchPlayers, matchResults, matchStatRevisions } from "../../db/statistics";
 import { leagues, tournaments, tournamentTeams } from "../../db/tournaments";
 import { LeaguesService } from "./leagues.service";
 import type {
   CreateFixtureDto,
   EditFixtureDto,
   FixtureStatusDto,
+  OfficialFixtureResultDto,
   ScheduleFilter,
+  ScheduleOrder,
 } from "./schedule.dto";
 
 type Db = DatabaseService["db"];
@@ -120,6 +122,7 @@ export class ScheduleService {
     tournament: typeof tournaments.$inferSelect,
     page: number,
     status: ScheduleFilter = "all",
+    order: ScheduleOrder = "asc",
   ) {
     let statusCondition;
     if (status === "upcoming") {
@@ -128,6 +131,7 @@ export class ScheduleService {
       statusCondition = eq(matches.status, status);
     }
     const columns = { id: true, name: true, code: true, logo: true } as const;
+    const sort = order === "desc" ? desc : asc;
     const fixtures = await this.database.db.query.matches.findMany({
       where: and(eq(matches.tournamentId, tournament.id), statusCondition),
       columns: {
@@ -140,25 +144,24 @@ export class ScheduleService {
         status: true,
       },
       with: { team1: { columns }, team2: { columns } },
-      orderBy: [asc(matches.date), asc(matches.matchNumber)],
+      orderBy: [sort(matches.date), sort(matches.matchNumber)],
       limit: PAGE_SIZE,
       offset: (page - 1) * PAGE_SIZE,
     });
-    const scorecards = fixtures.length
-      ? await this.database.db
-          .select({ matchId: cricketScoring.matchId })
-          .from(cricketScoring)
-          .where(
-            inArray(
-              cricketScoring.matchId,
-              fixtures.map(({ id }) => id),
-            ),
-          )
-      : [];
+    const fixtureIds = fixtures.map(({ id }) => id);
+    const [scorecards, officialResults] = fixtureIds.length
+      ? await Promise.all([
+          this.database.db.select({ matchId: cricketScoring.matchId })
+            .from(cricketScoring)
+            .where(inArray(cricketScoring.matchId, fixtureIds)),
+          this.officialResults(tournament.id, fixtureIds),
+        ])
+      : [[], new Map<string, OfficialFixtureResultDto>()] as const;
     const scoredMatchIds = new Set(scorecards.map(({ matchId }) => matchId));
     const data = fixtures.map((fixture) => ({
       ...fixture,
       hasScorecard: scoredMatchIds.has(fixture.id),
+      officialResult: officialResults.get(fixture.id) ?? null,
     }));
     return {
       tournamentId: tournament.id,
@@ -169,6 +172,40 @@ export class ScheduleService {
       page,
       pageSize: PAGE_SIZE,
     };
+  }
+
+  private async officialResults(tournamentId: string, fixtureIds: string[]) {
+    const rows = await this.database.db
+      .select({
+        matchId: matchResults.matchId,
+        outcome: matchResults.outcome,
+        winnerTeamId: matchResults.winnerTeamId,
+        marginRuns: matchResults.marginRuns,
+        marginWickets: matchResults.marginWickets,
+        innings: {
+          number: cricketInnings.number,
+          battingTeamId: cricketInnings.battingTeamId,
+          runs: cricketInnings.runs,
+          wickets: cricketInnings.wickets,
+          legalBalls: cricketInnings.legalBalls,
+        },
+      })
+      .from(matchStatRevisions)
+      .innerJoin(matchResults, eq(matchResults.revisionId, matchStatRevisions.id))
+      .leftJoin(cricketInnings, eq(cricketInnings.revisionId, matchStatRevisions.id))
+      .where(and(
+        eq(matchStatRevisions.status, "published"),
+        eq(matchStatRevisions.tournamentId, tournamentId),
+        inArray(matchStatRevisions.matchId, fixtureIds),
+      ))
+      .orderBy(asc(cricketInnings.number));
+    const results = new Map<string, OfficialFixtureResultDto>();
+    for (const { matchId, innings, ...result } of rows) {
+      const existing = results.get(matchId);
+      if (!existing) results.set(matchId, { ...result, innings: innings ? [innings] : [] });
+      else if (innings) existing.innings.push(innings);
+    }
+    return results;
   }
 
   async staffList(
@@ -203,7 +240,7 @@ export class ScheduleService {
     return { data, page, pageSize: PAGE_SIZE };
   }
 
-  async publicList(tournamentId: string, page: number, status?: ScheduleFilter) {
+  async publicList(tournamentId: string, page: number, status?: ScheduleFilter, order?: ScheduleOrder) {
     const tournament = await this.database.db.query.tournaments.findFirst({
       where: and(
         eq(tournaments.id, tournamentId),
@@ -212,7 +249,7 @@ export class ScheduleService {
     });
     if (!tournament)
       throw new NotFoundException("Published schedule not found");
-    return this.fixtures(tournament, page, status);
+    return this.fixtures(tournament, page, status, order);
   }
 
   async create(
