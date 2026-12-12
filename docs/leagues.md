@@ -1,4 +1,4 @@
-# Checkpoint 1: leagues and tournament editions
+# Leagues and tournament editions
 
 Any authenticated user can create a cricket league. Its creator is the owner.
 Existing users may be assigned league admin/scorer roles by username. These
@@ -41,28 +41,13 @@ its current dates/status so concurrent edits cannot invalidate the date range.
 
 Each league has at most one edition for a given season string. Different leagues
 may use the same season. New editions are always drafts, and only drafts may be
-edited. Status transitions are intentionally outside this checkpoint.
+edited. The draft edit endpoint does not accept status changes.
 
 All list routes accept `?page=1` and return `{ data, page, pageSize: 16 }` with
-stable ordering. My Leagues currently includes ownership and active staff roles;
-fantasy-player participation will be added with the participant workflows.
+stable ordering. The league list exposes `viewerRole` for owners and active staff. Participant memberships are separate [fantasy groups](fantasy-system-design.md).
 Unknown input fields, nulls, malformed UUIDs, invalid pagination and empty updates
 are rejected. Outsiders receive 404 for private league resources; staff attempting
 an owner-only operation receive 403. Global administrators have no automatic
 league access. Removing staff prevents access on subsequent requests.
 
-## Verification and next checkpoint
-
-The real PostgreSQL test exercises all eleven new operations through HTTP:
-creation, private-list filtering, owner/admin/scorer permissions, global-admin
-isolation, staff removal/reactivation, duplicate seasons, cross-league tournament
-IDs, draft-only updates, date/timezone validation and server-controlled fields.
-It cleans up its test users, sessions, leagues and tournaments on the isolated
-verification branch. No production records or schema were changed.
-
-Existing API/auth tests pass. Swagger tests cover all protected operations and
-explicit required UUID path parameters in Bun source mode. Build and typecheck
-also pass. No new dependencies, schema migrations or background services.
-
-Next checkpoint: register teams and players for a tournament. Participant invites,
-fixtures, activation, fantasy squads, transfers and scoring remain later work.
+See the [README](../README.md) for teams, registrations, scheduling and reports, and [cricket scoring](cricket-scoring.md) for scorecard permissions.

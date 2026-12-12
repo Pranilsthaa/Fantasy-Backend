@@ -479,8 +479,23 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       ]);
       expect(competing.map((response) => response.status).sort()).toEqual([200, 409]);
       version++;
-      await play('deliveries', { batRuns: 0, extra: 'wide' });
-      await play('deliveries', { batRuns: 0, extra: 'no_ball' });
+      const batchPath = `${staffCard}/actions/bulk`;
+      const actions = [
+        { kind: 'ball', batRuns: 0, extra: 'wide' },
+        { kind: 'ball', batRuns: 0, extra: 'no_ball' },
+      ];
+      const offline = { version, actions, allowReplay: true };
+      const sync = (body: object) => call('POST', batchPath, body, scorerToken);
+      expect((await sync({ ...offline, allowReplay: 'true' })).status).toBe(400);
+      const uploads = await Promise.all([sync(offline), sync(offline)]);
+      for (const upload of uploads) {
+        expect(upload.status).toBe(200);
+        expect(await upload.json()).toEqual({ version: version + actions.length });
+      }
+      expect((await sync({ version, actions })).status).toBe(409);
+      expect((await sync({ ...offline, actions: [...actions].reverse() })).status).toBe(409);
+      expect((await call('POST', batchPath, offline, ownerToken)).status).toBe(409);
+      version += actions.length;
       const invalidWicket = await call('POST', `${staffCard}/deliveries`, { version, batRuns: 0, dismissal: 'bowled', dismissedPlayerId: partner });
       expect(invalidWicket.status).toBe(400);
       const liveCard = await (await fetch(publicCard)).json();
@@ -496,6 +511,7 @@ describe.skipIf(!enabled)('PostgreSQL migration and fantasy schema', () => {
       expect(await scoredSchedule()).toMatchObject({ status: 'live', hasScorecard: true, officialResult: null });
       expect((await call('POST', `${staffCard}/publish`, { version })).status).toBe(409);
       await play('deliveries', { batRuns: 0 });
+      expect((await sync(offline)).status).toBe(409);
       await play('deliveries', { batRuns: 0, dismissal: 'caught', dismissedPlayerId: partner, fielderIds: [keeper] });
       await play('innings', { teamId: b.id, strikerId: keeper, nonStrikerId: bowler });
       await play('bowler', { playerId: ram }, 'PUT');

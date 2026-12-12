@@ -26,6 +26,7 @@ In Swagger, open **Cricket scoring**. Staff routes use the following base path.
 | Start an innings | `POST /innings` |
 | Select bowler or incoming batter | `PUT /bowler` or `PUT /batter` |
 | Record a delivery | `POST /deliveries` |
+| Save an ordered batch | `POST /actions/bulk` |
 | Undo the latest scoring action | `POST /undo` |
 | Publish the official result | `POST /publish` |
 | Open a correction | `POST /correction` |
@@ -47,6 +48,29 @@ In Swagger, open **Cricket scoring**. Staff routes use the following base path.
 After lineup setup, each write takes the version from the last response.
 A stale version returns 409, so clients should reload the staff scorecard before
 retrying. Undo voids the latest scoring action and preserves its audit record.
+
+## Offline synchronization
+
+Send `POST /actions/bulk` with the starting scorecard version and 1–750 ordered actions. Supported kinds are `innings`, `bowler`, `batter` and `ball`. The example assumes a batter and bowler are already selected.
+
+```json
+{
+  "version": 12,
+  "allowReplay": true,
+  "actions": [
+    { "kind": "ball", "batRuns": 0 },
+    { "kind": "ball", "batRuns": 4, "boundary": 4 }
+  ]
+}
+```
+
+The server validates the entire sequence before committing it. A successful response here is HTTP 200 with `{"version":14}`. Each action advances the version by one. The fixture limit is 1,500 active actions.
+
+Persist the starting version and exact batch before sending. If the response is lost, resend it with `allowReplay: true`. The backend confirms the existing version without inserting more plays only when the same scorer recorded the same ordered, unvoided actions at those sequence numbers and the scorecard is still at the batch’s end version. The flag defaults to false. A mismatched stale request returns 409. Keep unsynced work and review the latest staff card before continuing. A string such as `"true"` fails validation.
+
+## Publication and spectators
+
+Official publication stores the result and innings and enqueues eligible [fantasy scoring](fantasy-system-design.md) in the same transaction. A win can include `marginRuns` or `marginWickets`. Publishing `no_result` marks the fixture cancelled with an official result.
 
 Spectators can poll
 `GET /api/tournaments/:tournamentId/fixtures/:fixtureId/scorecard` once scoring

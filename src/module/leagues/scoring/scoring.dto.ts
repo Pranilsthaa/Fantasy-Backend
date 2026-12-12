@@ -6,6 +6,7 @@ import {
   ArrayUnique,
   Equals,
   IsArray,
+  IsBoolean,
   IsObject,
   ValidateNested,
   IsIn,
@@ -169,6 +170,15 @@ export class BulkDeliveryDto extends OmitType(DeliveryDto, ["version"] as const)
 }
 
 export class BulkScoringDto extends ScoreVersionDto {
+  @ApiPropertyOptional({
+    type: Boolean,
+    default: false,
+    description: "Confirm an exact retry by the same scorer if the scorecard still ends with this batch.",
+  })
+  @ValidateIf(optional)
+  @IsBoolean()
+  allowReplay?: boolean;
+
   @ApiProperty({
     type: "array",
     minItems: 1,

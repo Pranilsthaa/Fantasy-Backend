@@ -5,11 +5,13 @@ enable Neon Managed Auth or create a second account system. Runtime: Bun.
 
 ## Setup
 
+Set the database URLs as described in the [README](../README.md). If starting from `.env.example`, clear its sample `JWT_SECRET` in the private copy before running `auth:setup`. The setup script preserves any nonempty value.
+
 ```bash
 bun install
 bun run auth:setup
 bun run db:migrate
-npm run build
+bun run build
 bun run start:prod
 ```
 
@@ -61,7 +63,7 @@ user responses. Auth responses use `Cache-Control: no-store`.
 
 Usernames are trimmed/lowercased and must contain 3–30 ASCII letters, digits or
 underscores. Emails are trimmed/lowercased and validated. Registration passwords
-are 12–128 characters; they are not trimmed or case-folded. Unknown fields,
+are 8–128 characters. The server preserves whitespace and case. Unknown fields,
 including `role` and `passwordHash`, are rejected. Registration always assigns
 `user`; clients cannot grant themselves administrative or organizer permissions.
 Login accepts bounded nonempty passwords so compatible historical accounts can
@@ -133,9 +135,9 @@ bun test test/auth.e2e.test.ts test/app.e2e.test.ts
 bun run test:integration
 # 15 pass, 0 fail during the live verification
 
-npm run build
+bun run build
 bun run typecheck
-npm run verify:runtime
+bun run verify:runtime
 ```
 
 HTTP tests use real Argon2id and JWT libraries with a substituted persistence
@@ -149,6 +151,6 @@ compare-and-swap, immediate logout revocation, device-scoped sessions and databa
 expiry through real HTTP/database calls. Test accounts are deleted afterward.
 
 Email verification, recovery/password changes, MFA, social sign-in, all-device
-logout and authenticated organizer workflows are future work. Signup does not
+logout remain unavailable. Signup does not
 prove email ownership, so invitation acceptance must not treat a matching email
 as verified until verification is implemented.

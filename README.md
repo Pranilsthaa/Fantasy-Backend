@@ -1,24 +1,18 @@
 # Fantasy API
 
-NestJS API using Bun, Drizzle ORM and PostgreSQL. The existing database schema,
-SQL migrations and public response formats are preserved.
+NestJS, Bun, Drizzle ORM and PostgreSQL power the Dream-Team cricket app. The API manages leagues, tournaments, rosters, published schedules, live scoring, official reports, fantasy squads and private standings.
 
 ## Setup
 
-```bash
-bun install
-cp .env.example .env
-```
-
-Set `DATABASE_URL` in `.env` to your PostgreSQL connection string. The server
-requires it at startup. `PORT` defaults to `3001`; `NODE_ENV=development` enables
-request logging. Existing databases do not need a new migration for this conversion.
+Run `bun install`. Configure a private `.env.local` or `.env` with `DATABASE_URL` for the app and `DATABASE_URL_UNPOOLED` for direct migrations. Use the same target database for both. If copying `.env.example`, remove the example signing key from the private copy before running setup. The setup script preserves existing nonempty keys.
 
 ```bash
-bun run db:migrate    # Apply existing migrations when setting up a database
-bun run auth:setup   # Generate a private local JWT signing secret once
-bun run start:dev    # Watch TypeScript sources
+bun run auth:setup
+bun run db:migrate
+bun run start:dev
 ```
+
+The default port is 3001. Development mode enables request logging. Apply the full migration chain to the intended database before starting the server. See [database design](docs/database-design.md) for upgrade notes and [authentication](docs/authentication.md) for session handling.
 
 ## Build and verification
 
@@ -31,10 +25,9 @@ bun run start:prod   # Run dist/main.js after building
 
 `bun start` builds and starts the application. TypeScript emits Nest decorator
 metadata for production; explicit injection tokens also support Bun's source runner.
-The HTTP regression tests start Nest on an ephemeral localhost port, replacing
-only the database provider. They do not connect to or modify PostgreSQL.
+The ordinary HTTP tests use substituted persistence on an ephemeral local port. The opt-in integration suite writes to a dedicated PostgreSQL database.
 
-## Routes
+## Public compatibility routes
 
 - `GET /` → `Fantasy API is running`
 - `GET /api/players` → `{ success: true, message: "Players fetched successfully", data: [...] }`
@@ -51,24 +44,21 @@ failures return status `500` with `{ success: false, message: "Internal server e
 - `src/database`: injectable Drizzle connection with pool cleanup on shutdown.
 - `src/db/schema.ts`: shared schema exports without connection side effects.
 - `src/db/index.ts`: standalone database connection for the existing seed script.
-- `drizzle/`: unchanged SQL migrations.
+- `drizzle/`: versioned SQL migrations.
 
 Database commands remain available: `bun run db:generateMigration`,
 `bun run db:migrate`, and `bun run db:seed`. Seeding writes sample data and should
 only be run against an appropriate development database.
 
-## Local league product and schema
+## API map
 
-See [MEMORY.md](MEMORY.md) for confirmed requirements and checkpoint progress,
-and [database design](docs/database-design.md) for the entity map, ownership,
-invariants, transaction boundaries and remaining product decisions. The first
-sport is cricket. Fantasy squads persist and have a tournament-wide transfer
-allowance. Squad/budget/role/transfer/scoring settings are explicit per rule-set
-version; no assumed FPL values are baked in.
-
-The schema, persistence checks and JWT authentication are implemented. League creation, invitations,
-stat entry, squad transfers and the scoring engine are future authenticated
-feature APIs; the schema is not a complete playable app yet.
+| Workflow | Entry point |
+| --- | --- |
+| [League administration](docs/leagues.md) | `/api/leagues` for owned and staffed leagues, staff permissions and tournaments |
+| Spectator discovery | `GET /api/tournaments` lists published schedules, newest publication first |
+| Spectator schedule | `GET /api/tournaments/:tournamentId/schedule` accepts `status` (all, upcoming, live, completed) and `order` (asc or desc). Upcoming includes locked fixtures. Rows can include `hasScorecard`, official innings and win margins. |
+| [Cricket scoring](docs/cricket-scoring.md) | Versioned staff writes, offline batch confirmation, public scorecards and official corrections |
+| [Tournament fantasy](docs/fantasy-system-design.md) | Organizer setup and queue, fixture-based entries, transfers, match navigation, points, private groups and invitations |
 
 ## Neon PostgreSQL
 
@@ -83,11 +73,11 @@ pool, verifies Neon TLS certificates and allows time for suspended compute to wa
 ```bash
 neon deploy
 bun run db:migrate     # Uses the direct connection; run once per deployment
-npm run build
+bun run build
 bun run start:prod
 ```
 
-For a read-only compiled-server and database check: `npm run verify:runtime`.
+For a read-only compiled-server and database check: `bun run verify:runtime`.
 
 `GET /health/database` performs a real PostgreSQL query. It returns
 `{ "status": "ok", "database": "connected" }` or HTTP 503 with a generic failure.
@@ -98,7 +88,7 @@ suite first installs the pre-expansion schema, inserts legacy rows, applies the
 new migrations, then checks real HTTP reads, SQL constraints, decimal prices,
 cricket innings, tournament-wide transfer counting and score provenance.
 Fixtures are rolled back/deleted after testing. It never defaults to the app's
-production URL. Supply the test branch credentials privately:
+production URL. Use a fresh, empty database for each integration run. The suite installs older migrations first and inserts fixtures before upgrading. A previously migrated database is unsuitable. Set `TEST_DATABASE_URL` to the direct test connection and `TEST_NEON_BRANCH` to a name beginning with `schema-check-`. The harness also requires a different hostname from `DATABASE_URL` and rejects pooled test URLs. Never point the suite at an application database.
 
 ```bash
 # Set TEST_DATABASE_URL to the isolated branch's direct connection string.
@@ -116,12 +106,11 @@ for the executed checks and their output.
 JWT authentication is available at `/api/auth/register`, `/api/auth/login`,
 `/api/auth/refresh`, `/api/auth/logout` and `/api/auth/me`. Run `bun run auth:setup`
 once to configure the private local signing key, then apply the auth migration
-with `bun run db:migrate`. Local configuration has already been initialized.
+with `bun run db:migrate`.
 
 Access JWTs expire after 15 minutes. Refresh credentials rotate, and each session
 has an absolute seven-day lifetime. Logout revokes the session immediately.
-New mapped endpoints require authentication by default; the existing schedule,
-player, root and health endpoints remain explicitly public.
+New mapped endpoints require authentication by default; spectator schedules, public scorecards, reports, compatibility reads, root and health endpoints are public.
 
 See [authentication](docs/authentication.md) for payloads, client behavior,
 validation, token/session policy, rate limits, permissions and test coverage.
@@ -145,13 +134,14 @@ not persist authorization across reloads. Its UI and JSON specification are publ
 API authentication remains enforced independently. **Try it out** sends real
 requests to the running server, including account creation and session changes.
 
-## League management — checkpoint 1
+## League management
 
 Authenticated league and draft tournament APIs are available under `/api/leagues`.
 Any user may create a league. Owners manage league details and staff; league admins
 manage draft tournament editions; scorers can read setup. Lists use 16-row pages.
 See [league APIs](docs/leagues.md) or the **Leagues and tournaments** Swagger tag.
-## Teams and rosters — checkpoint 2
+
+## Teams and rosters
 
 Owners and league admins manage team and player profiles under
 `/api/leagues/:leagueId/teams` and `/api/leagues/:leagueId/players`. Scorers can
@@ -163,10 +153,7 @@ own team and role for a player. An assignment with a recorded match appearance
 is protected from edits and removal. Remove unused registrations before removing
 their teams or player profiles. Team names and codes are unique within a league.
 
-Apply migration `0007_league_catalogue.sql` before running the new routes against
-an existing database. The next checkpoint is fixtures and schedules.
-
-## Fixtures and schedules — checkpoint 3
+## Fixtures and schedules
 
 In Swagger, use **Tournament schedules** to manage fixtures under
 `/api/leagues/:leagueId/tournaments/:tournamentId/schedule`. Owners and admins
@@ -177,21 +164,16 @@ Publishing requires at least one fixture and makes the schedule available
 without login at `GET /api/tournaments/:tournamentId/schedule`. Upcoming fixtures
 can be rescheduled after publication. Published fixtures are cancelled instead
 of deleted. Mark a published fixture live to begin play. Completion belongs to
-the results workflow. Publication is separate from tournament status and rounds
-are optional for fixtures at this stage.
+the results workflow. Starting a fixture records its fantasy cutoff. Opening fantasy entries is a separate organizer action.
 
-Apply migrations through `0008_tournament_schedules.sql` before using these routes
-against an existing deployment.
-
-## Cricket ball-by-ball scoring — checkpoint 4
+## Cricket ball-by-ball scoring
 
 Use the **Cricket scoring** Swagger tag to set lineups, select active players,
 record deliveries and publish an official result. Spectators can read live
 scores on published fixtures, and official scorecards retain their revisions.
-See [the scoring workflow](docs/cricket-scoring.md) for API usage. Apply migrations
-through `0009_cricket_scoring.sql` before using these routes on an existing deployment.
+See [the scoring workflow](docs/cricket-scoring.md) for API usage.
 
-## Public tournament reports — checkpoint 5
+## Public tournament reports
 
 A tournament with a published schedule exposes three reports under
 `/api/tournaments/:tournamentId/reports`. Each returns up to 16 rows per page.

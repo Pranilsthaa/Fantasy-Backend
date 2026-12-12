@@ -32,6 +32,7 @@ describe('Swagger documentation in Bun source mode', () => {
     const asset = await fetch(`${origin}/api/docs/swagger-ui-bundle.js`);
     expect(asset.status).toBe(200);
     expect(asset.headers.get('content-type')).toContain('javascript');
+    await asset.arrayBuffer();
     const json = await fetch(`${origin}/api/docs-json`);
     expect(json.status).toBe(200);
     expect((await json.json() as OpenAPIObject).info.title).toBe('Local Fantasy API');
@@ -83,6 +84,9 @@ describe('Swagger documentation in Bun source mode', () => {
 
   it('documents safe nested response projections and excludes persistence secrets', () => {
     const schemas = document.components?.schemas;
+    const batch = schemas?.BulkScoringDto as SchemaObject;
+    expect(batch.properties?.allowReplay).toMatchObject({ type: 'boolean', default: false });
+    expect(batch.required).not.toContain('allowReplay');
     const user = schemas?.PublicUserDto as SchemaObject;
     expect(Object.keys(user.properties ?? {}).sort()).toEqual(['createdAt', 'email', 'id', 'role', 'username']);
     const players = schemas?.PlayersResponseDto as SchemaObject;

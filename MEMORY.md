@@ -1,6 +1,13 @@
 # Project memory
 
-Updated: 2026-12-08 (Asia/Kathmandu).
+Reviewed 2026-12-12 (Asia/Kathmandu).
+
+## Current implementation
+
+- [Setup and public routes](README.md) cover the NestJS service and migrations through `0013_match_result_margins`. Public schedules support status and order, official innings and win margins.
+- [Tournament fantasy](docs/fantasy-system-design.md) uses shared tournament entries, fixture start cutoffs, versioned squads, match navigation and private league ranks. Transfers are recorded internally. The history endpoint was removed.
+- [Staff scoring](docs/cricket-scoring.md) supports atomic batches and optional `allowReplay` confirmation at the exact end version for the same scorer and actions. Eligible official results enqueue fantasy work. The organizer drain processes up to 50 runs.
+- [Database design](docs/database-design.md) explains legacy round data and the migration to fixture-based saves. Use the current guides for behavior. The checkpoint history below records older designs and past verification runs.
 
 ## Product requirements confirmed by the user
 
@@ -8,10 +15,9 @@ A local-league fantasy platform inspired by FPL. Organizers create leagues and
 run tournaments, register real teams and players, publish schedules, invite
 fantasy managers, and enter match statistics. Those statistics power fantasy
 points and tournament analytics. Cricket is the first sport; keep extensions to
-other sports possible. Squads persist across rounds. Managers receive a limited
-number of transfers for the **whole tournament**, not a fresh allowance per round.
-No particular squad size, budget, transfer allowance or scoring formula has been
-confirmed; these must be configurable, not copied from FPL or IPL.
+other sports possible. Squads persist across fixtures. The transfer allowance applies to the whole tournament. Squad size, budget, transfer allowance and scoring weights are configurable.
+
+## Historical checkpoints
 
 ## Completed baseline
 
@@ -21,7 +27,7 @@ contracts. Nest owns the application pool lifecycle. Eight HTTP regression tests
 TypeScript checking, build, and compiled startup passed during that migration.
 The HTTP tests mock the database; they are not evidence of SQL correctness.
 
-## Current work and checkpoints
+## Initial work and checkpoints
 
 1. Requirements and baseline inspection: complete. Applied local
    `nestjs-architecture-principles` and `nestjs-features-performance` skills,

@@ -5,7 +5,7 @@ import {
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
-import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { teams } from "../../../db/teams";
 import { DatabaseService } from "../../../database/database.service";
@@ -375,6 +375,7 @@ export class ScoringService {
     fixtureId: string,
     version: number,
     plays: readonly Play[],
+    allowReplay = false,
   ) {
     return this.write(
       userId,
@@ -383,6 +384,22 @@ export class ScoringService {
       fixtureId,
       false,
       async (tx, fixture, current) => {
+        // Under the fixture lock, confirm a lost response only at the exact
+        // end version. JSONB compares ordered actions independent of key order.
+        if (allowReplay && current && current.version === version + plays.length) {
+          const [existing] = await tx
+            .select({
+              matches: sql<boolean>`jsonb_agg(${cricketPlays.play} order by ${cricketPlays.sequence}) = ${JSON.stringify(plays)}::jsonb`,
+            })
+            .from(cricketPlays)
+            .where(and(
+              eq(cricketPlays.matchId, fixtureId),
+              eq(cricketPlays.recordedBy, userId),
+              isNull(cricketPlays.voidedAt),
+              sql`${cricketPlays.sequence} between ${version + 1} and ${current.version}`,
+            ));
+          if (existing?.matches) return { version: current.version };
+        }
         const state = this.checkVersion(current, version);
         this.checkEditable(fixture, state);
         const events = await this.plays(tx, fixtureId);

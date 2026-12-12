@@ -195,7 +195,9 @@ export class ScoringController {
     @Param("fixtureId", ParseUUIDPipe) fixtureId: string,
     @Body(leagueInput(BulkScoringDto)) body: BulkScoringDto,
   ) {
-    return this.service.appendBatch(user.id, leagueId, tournamentId, fixtureId, body.version, body.actions);
+    return this.service.appendBatch(
+      user.id, leagueId, tournamentId, fixtureId, body.version, body.actions, body.allowReplay,
+    );
   }
 
   @Post("undo")
